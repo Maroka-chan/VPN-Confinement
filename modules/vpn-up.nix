@@ -285,6 +285,12 @@ in
         [[ ''${#DNS_SEARCH[@]} -eq 0 ]] || printf 'search %s\n' "''${DNS_SEARCH[*]}"
       } > /etc/netns/${netnsName}/resolv.conf
 
+      # Add nsswitch config
+      {
+        echo "hosts: files dns"
+        echo "networks: files"
+      } > /etc/netns/${netnsName}/nsswitch.conf
+
       # Set up the WireGuard interface. It is created in the host namespace
       # and then moved, so its encrypted traffic leaves through the host.
       if ! ip -n ${netnsName} link show dev ${wgInterface} &>/dev/null; then
