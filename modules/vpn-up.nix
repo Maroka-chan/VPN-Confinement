@@ -125,6 +125,7 @@ in
     name = "${netnsName}-up";
     runtimeInputs = with pkgs; [
       bash
+      sysctl
       iproute2
       iptables
     ];
@@ -380,5 +381,9 @@ in
         ip6tables -t nat -C POSTROUTING -j ${netnsName}-postrouting 2>/dev/null \
           || ip6tables -t nat -A POSTROUTING -j ${netnsName}-postrouting
       ''}
+
+      # Allow unprivileged ICMP sockets.
+      # This is the default on the host, so we just match it to make ping work.
+      ip netns exec ${netnsName} sysctl -w net.ipv4.ping_group_range="0 2147483647"
     '';
   }
