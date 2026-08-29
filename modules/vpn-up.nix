@@ -21,7 +21,10 @@
   veth = "veth-${netnsName}";
   vethHost = "veth-${netnsName}-br";
 
-  routeDestinations = unique (def.allowedEgress ++ def.allowedIngress);
+  routeDestinations =
+    filter
+    (x: x != def.bridgeAddress && x != def.bridgeAddressIPv6)
+    (unique (def.allowedEgress ++ def.allowedIngress));
   # Routing table the setup script uses to compare routes. It is empty
   # outside the script.
   scratchTable = "51821";
