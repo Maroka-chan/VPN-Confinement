@@ -28,7 +28,6 @@ in
       bash
       iproute2
       iptables
-      unixtools.ping
       wireguard-tools
     ];
     text = ''
@@ -66,7 +65,6 @@ in
       ADDRESSES=()
       DNS_SERVERS=()
       DNS_SEARCH=()
-      ENDPOINT=""
       MTU=""
       interface_section=0
       shopt -s nocasematch extglob
@@ -79,13 +77,6 @@ in
 
         [[ $key == \[*\] ]] && interface_section=0
         [[ $key == "[Interface]" ]] && interface_section=1
-
-        # Extract Endpoint from [Peer] section
-        case "$key" in
-          Endpoint)
-            ENDPOINT="$value"
-            ;;
-        esac
 
         # Strip wg-quick settings from [Interface] section
         if (( interface_section )); then
@@ -144,35 +135,6 @@ in
       ''}
         fi
       done
-
-      # The wireguard endpoint is an IP address with a port. Extract the address alone, and test for
-      # connectivity using ping.
-      # shellcheck disable=SC2154
-      if [[ $ENDPOINT =~ ^\[?([^]]+)\]?:[0-9]+$ ]]; then
-        EndpointIP="''${BASH_REMATCH[1]}"
-      else
-        echo "invalid endpoint format: '$ENDPOINT'" >&2
-        exit 1
-      fi
-
-      # Wait for endpoint to be reachable
-      attempt=1
-      max_retries=5
-      success=false
-      echo -n "Waiting for wireguard endpoint '$EndpointIP' to be reachable..."
-      while [[ $attempt -le $max_retries ]]; do
-        ping -c 1 "$EndpointIP" > /dev/null 2>&1 && { success=true; break; }
-        sleep 1
-        attempt=$((attempt + 1))
-      done
-
-      if ! $success; then
-        echo # The last echo did not print a newline, print one now
-        echo "failed to reach '$EndpointIP' after $max_retries attempts" >&2
-        exit 1
-      else
-        echo " success!"
-      fi
 
       # Set wireguard config
       ip netns exec ${netnsName} \
