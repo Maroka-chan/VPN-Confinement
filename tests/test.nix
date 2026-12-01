@@ -527,6 +527,14 @@
           "ip netns exec wg wg show wg0 endpoints")
         assert "192.0.2.1:51820" in endpoints, endpoints
 
+    with subtest("only the tunnel service waits for network-online.target"):
+        ns_deps = machine_unreachable_endpoint.succeed(
+          "systemctl show wg.service -p After -p Wants")
+        assert "network-online.target" not in ns_deps, ns_deps
+        tunnel_deps = machine_unreachable_endpoint.succeed(
+          "systemctl show wg-tunnel.service -p After -p Wants")
+        assert tunnel_deps.count("network-online.target") == 2, tunnel_deps
+
     with subtest("the MTU is derived from the host route to the endpoint"):
         # host route MTU 1400, minus 80 bytes of WireGuard overhead
         mtu = machine_unreachable_endpoint.succeed(
