@@ -176,3 +176,17 @@ systemd.services.<name>.vpnConfinement = {
 > `curl 192.168.15.1:9091`
 
 See all options and their descriptions in the [module file](modules/options.nix).
+
+## Startup without internet access
+
+Each namespace is managed by two systemd services:
+
+- `<name>.service` sets up the network namespace, its interfaces and the kill switch. It doesn't need network access, so confined services start right away.
+- `<name>-tunnel.service` configures WireGuard inside the namespace. If an `Endpoint` hostname can't be resolved yet, it keeps retrying in the background until it can.
+
+Until the tunnel is configured, and whenever the VPN server can't be reached, confined services have no internet access. Traffic never bypasses the tunnel. Once the endpoint is reachable, WireGuard connects without restarting anything.
+
+> [!NOTE]
+> WireGuard only connects when the namespace sends traffic. If a service only accepts incoming connections through the VPN, for example through a port forward from your VPN provider, add `PersistentKeepalive = 25` to the `[Peer]` section of your WireGuard config.
+
+Check the tunnel with `systemctl status <name>-tunnel` and `sudo ip netns exec <name> wg show`.

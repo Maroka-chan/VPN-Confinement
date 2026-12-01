@@ -69,7 +69,12 @@
       ...
     }: {
       imports = [(import ../modules/vpn-netns.nix)];
-      config = lib.mkMerge (config ++ [base]);
+      config = lib.mkMerge (config
+        ++ [
+          base
+          # wg, for inspecting the tunnel from the test script
+          {environment.systemPackages = [pkgs.wireguard-tools];}
+        ]);
     };
   in {
     machine_dhcp = createNode [
@@ -225,6 +230,67 @@
         networking.enableIPv6 = false;
       }
     ];
+
+    # The endpoint is a hostname that doesn't resolve at boot. The
+    # namespace and confined services must start anyway, and the tunnel
+    # must be configured once the name resolves.
+    machine_hostname_endpoint = createNode [
+      {
+        environment.etc."wireguard/hostname.conf".text = ''
+          [Interface]
+          PrivateKey = 8PZQ8felOfsPGDaAPdHaJlkf0hcCn6JGhU1DJq5Ts3M=
+          Address = 10.100.0.2/24
+          DNS = 1.1.1.1
+
+          [Peer]
+          PublicKey = ObYLOQ9jBDhE2a/Jxgzg3f+Navp0rXjkctKCelb0xEI=
+          AllowedIPs = 0.0.0.0/0
+          Endpoint = vpn.example.test:51820
+        '';
+
+        vpnNamespaces.wg = {
+          enable = true;
+          wireguardConfigFile = "/etc/wireguard/hostname.conf";
+        };
+
+        systemd.services.confined = {
+          wantedBy = ["multi-user.target"];
+          script = "sleep infinity";
+          vpnConfinement.enable = true;
+          vpnConfinement.vpnNamespace = "wg";
+        };
+      }
+    ];
+
+    # The endpoint is an IP address that is never reachable. Configuring
+    # WireGuard doesn't need the endpoint, so the tunnel service completes.
+    machine_unreachable_endpoint = createNode [
+      {
+        environment.etc."wireguard/unreachable.conf".text = ''
+          [Interface]
+          PrivateKey = 8PZQ8felOfsPGDaAPdHaJlkf0hcCn6JGhU1DJq5Ts3M=
+          Address = 10.100.0.2/24
+          DNS = 1.1.1.1
+
+          [Peer]
+          PublicKey = ObYLOQ9jBDhE2a/Jxgzg3f+Navp0rXjkctKCelb0xEI=
+          AllowedIPs = 0.0.0.0/0
+          Endpoint = 192.0.2.1:51820
+        '';
+
+        vpnNamespaces.wg = {
+          enable = true;
+          wireguardConfigFile = "/etc/wireguard/unreachable.conf";
+        };
+
+        systemd.services.confined = {
+          wantedBy = ["multi-user.target"];
+          script = "sleep infinity";
+          vpnConfinement.enable = true;
+          vpnConfinement.vpnNamespace = "wg";
+        };
+      }
+    ];
   };
 
   testScript = {nodes, ...}: let
@@ -247,7 +313,15 @@
     "expected vpnconfinement.enable to set vpnConfinement.enable"; ''
     start_all()
 
+    def wait_for_tunnel(machine, ns="wg"):
+        """Waits until the tunnel service has configured the peers."""
+        machine.wait_until_succeeds(
+          f'[ "$(systemctl show -p SubState --value {ns}-tunnel.service)" = exited ]',
+          timeout=90)
+        machine.succeed(f"ip netns exec {ns} wg show {ns}0 peers | grep -q .")
+
     machine_dhcp.wait_for_unit("wg.service")
+    wait_for_tunnel(machine_dhcp)
 
     machine_dhcp.succeed('[ $(cat /sys/class/net/wg-br/operstate) == "up" ]')
     machine_dhcp.succeed(
@@ -407,5 +481,60 @@
       '[ $(ip netns exec wg cat /sys/class/net/veth-wg/operstate) == "up" ]')
 
     machine_ipv6_disabled.wait_for_unit("wg.service")
+    wait_for_tunnel(machine_ipv6_disabled)
+
+    with subtest("confined services start while the endpoint doesn't resolve"):
+        machine_hostname_endpoint.wait_for_unit("wg.service")
+        machine_hostname_endpoint.wait_for_unit("confined.service")
+        machine_hostname_endpoint.wait_until_succeeds(
+          "journalctl -u wg-tunnel.service | grep -q 'Failed to configure wg0'",
+          timeout=60)
+        machine_hostname_endpoint.succeed(
+          '[ "$(systemctl show -p SubState --value wg-tunnel.service)" = running ]')
+        peers = machine_hostname_endpoint.succeed(
+          "ip netns exec wg wg show wg0 peers")
+        assert peers.strip() == "", peers
+        # Without peers, traffic routed into the tunnel goes nowhere
+        machine_hostname_endpoint.fail(
+          "ip netns exec wg ping -c 1 -W 2 1.1.1.1")
+
+    with subtest("the tunnel is configured once the endpoint resolves"):
+        # /etc/hosts is a read-only store symlink, replace it with a copy
+        machine_hostname_endpoint.succeed(
+          'cp --remove-destination "$(readlink -f /etc/hosts)" /etc/hosts',
+          "echo '192.0.2.1 vpn.example.test' >> /etc/hosts")
+        wait_for_tunnel(machine_hostname_endpoint)
+        endpoints = machine_hostname_endpoint.succeed(
+          "ip netns exec wg wg show wg0 endpoints")
+        assert "192.0.2.1:51820" in endpoints, endpoints
+        machine_hostname_endpoint.succeed("systemctl is-active confined.service")
+
+    with subtest("an unreachable IP endpoint doesn't block the tunnel service"):
+        machine_unreachable_endpoint.wait_for_unit("confined.service")
+        wait_for_tunnel(machine_unreachable_endpoint)
+        endpoints = machine_unreachable_endpoint.succeed(
+          "ip netns exec wg wg show wg0 endpoints")
+        assert "192.0.2.1:51820" in endpoints, endpoints
+
+    with subtest("stopping the tunnel removes the peers but keeps the namespace"):
+        mtu = machine_unreachable_endpoint.succeed(
+          "ip netns exec wg cat /sys/class/net/wg0/mtu").strip()
+        machine_unreachable_endpoint.succeed("systemctl stop wg-tunnel.service")
+        peers = machine_unreachable_endpoint.succeed(
+          "ip netns exec wg wg show wg0 peers")
+        assert peers.strip() == "", peers
+        machine_unreachable_endpoint.succeed("systemctl is-active wg.service")
+        machine_unreachable_endpoint.succeed("systemctl is-active confined.service")
+
+    with subtest("restarting the tunnel restores the peers and keeps the MTU"):
+        machine_unreachable_endpoint.succeed("systemctl start wg-tunnel.service")
+        wait_for_tunnel(machine_unreachable_endpoint)
+        new_mtu = machine_unreachable_endpoint.succeed(
+          "ip netns exec wg cat /sys/class/net/wg0/mtu").strip()
+        assert new_mtu == mtu, f"MTU changed from {mtu} to {new_mtu}"
+
+    with subtest("restarting the namespace also brings the tunnel back"):
+        machine_unreachable_endpoint.succeed("systemctl restart wg.service")
+        wait_for_tunnel(machine_unreachable_endpoint)
   '';
 }

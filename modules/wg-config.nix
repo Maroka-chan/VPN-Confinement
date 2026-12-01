@@ -1,4 +1,6 @@
-# Bash snippet that parses a wg-quick style config file.
+# Bash snippet that parses a wg-quick style config file. Shared by the
+# namespace setup script and the tunnel script, so both read the config the
+# same way without writing the stripped config (and its private key) to disk.
 #
 # Sets:
 #   WG_CONFIG    config with wg-quick only settings stripped, for `wg setconf`
@@ -6,6 +8,8 @@
 #   DNS_SERVERS  DNS entries that are IP addresses
 #   DNS_SEARCH   DNS entries that are search domains
 #   MTU          MTU, empty when unset
+#
+# Each script only uses some of these, so it must exclude SC2034.
 configFile: ''
   WG_CONFIG=""
   ADDRESSES=()
