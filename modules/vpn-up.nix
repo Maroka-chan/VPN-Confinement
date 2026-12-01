@@ -30,8 +30,9 @@ in
       bash
       iproute2
       iptables
-      wireguard-tools
     ];
+    # The shared config parser sets variables this script doesn't use
+    excludeShellChecks = ["SC2034"];
     text = ''
       # Warn if config is world readable
       if (( ($(stat -c '0%#a' "${def.wireguardConfigFile}") & 0007) != 0 )); then
@@ -62,7 +63,9 @@ in
       ip link add ${netnsName}0 type wireguard
       ip link set ${netnsName}0 netns ${netnsName}
 
-      # Parse the WireGuard config
+      # Parse the WireGuard config. The peers are configured separately by
+      # ${netnsName}-tunnel.service, so setting up the namespace never waits
+      # on the network.
       ${parseWgConfig def.wireguardConfigFile}
 
       # Throw error when DNS is unset
@@ -100,11 +103,9 @@ in
         fi
       done
 
-      # Set wireguard config
-      ip netns exec ${netnsName} \
-        wg setconf ${netnsName}0 \
-          <(printf '%s' "$WG_CONFIG")
-
+      # Bring the interface up without a configuration. Until the tunnel
+      # service configures it, packets routed to it are dropped, so confined
+      # services get no connectivity rather than leaking around the tunnel.
       ip -n ${netnsName} link set ${netnsName}0 up
 
       # Start the loopback interface
@@ -137,42 +138,6 @@ in
       ${optionalIPv6String ''
         ip -6 -n ${netnsName} route add default dev ${netnsName}0
       ''}
-
-      # Set MTU
-      mtu=2147483647
-      if [[ -n $MTU ]]; then
-        mtu="$MTU"
-      else
-        while read -r _ endpoint; do
-          [[ $endpoint =~ ^\[?([a-z0-9:.]+)\]?:[0-9]+$ ]] || continue
-          output="$(ip -n ${netnsName} route get "''${BASH_REMATCH[1]}" || true)"
-          if [[ $output =~ mtu\ ([0-9]+) ]]; then
-            candidate="''${BASH_REMATCH[1]}"
-          elif [[ $output =~ dev\ ([^ ]+) ]] && \
-               link_out="$(ip -n ${netnsName} link show dev "''${BASH_REMATCH[1]}")" && \
-               [[ $link_out =~ mtu\ ([0-9]+) ]]; then
-            candidate="''${BASH_REMATCH[1]}"
-          else
-            continue
-          fi
-          (( candidate < mtu )) && mtu="$candidate"
-        done < <(ip netns exec ${netnsName} wg show ${netnsName}0 endpoints)
-
-        if [[ $mtu -eq 2147483647 ]]; then
-          output="$(ip -n ${netnsName} route show default || true)"
-          if [[ $output =~ mtu\ ([0-9]+) ]]; then
-            mtu="''${BASH_REMATCH[1]}"
-          elif [[ $output =~ dev\ ([^ ]+) ]] && \
-               link_out="$(ip -n ${netnsName} link show dev "''${BASH_REMATCH[1]}")" && \
-               [[ $link_out =~ mtu\ ([0-9]+) ]]; then
-            mtu="''${BASH_REMATCH[1]}"
-          fi
-        fi
-
-        [[ $mtu -gt 0 && $mtu -lt 2147483647 ]] || mtu=1500
-        mtu=$(( mtu - 80 ))
-      fi
-      ip -n ${netnsName} link set mtu "$mtu" up dev ${netnsName}0
 
       # Routes for every destination reachable via the bridge, from both
       # allowedIngress and allowedEgress. Deduplicated so a range appearing

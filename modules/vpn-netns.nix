@@ -20,11 +20,16 @@
   isIPv6Enabled = config.networking.enableIPv6;
   optionalIPv6String = x: optionalString isIPv6Enabled x;
 
+  tunnelServiceName = name: "${name}-tunnel";
+
+  # Sets up the namespace, its interfaces and the kill switch. Needs no
+  # network, so confined services, which bind to this service, start
+  # without waiting for the VPN endpoint.
   namespaceToService = name: def:
     assert builtins.stringLength name < 8; rec {
-      description = "${name} network interface";
+      description = "${name} network namespace";
       after = ["network-online.target"];
-      wants = ["network-online.target"];
+      wants = ["network-online.target" "${tunnelServiceName name}.service"];
       wantedBy = ["multi-user.target"];
       restartTriggers = with serviceConfig; [
         ExecStart
@@ -44,6 +49,27 @@
         in "${vpnDown name}/bin/${name}-down";
       };
     };
+
+  # Configures WireGuard inside the namespace, retrying until the endpoint
+  # resolves. Type=simple, so neither boot nor a rebuild waits for it.
+  namespaceToTunnelService = name: def: let
+    tunnel = import ./vpn-tunnel.nix {inherit pkgs;} name def;
+  in rec {
+    description = "${name} WireGuard tunnel";
+    bindsTo = ["${name}.service"];
+    after = ["${name}.service"];
+    restartTriggers = with serviceConfig; [
+      ExecStart
+      ExecStopPost
+    ];
+
+    serviceConfig = {
+      Type = "simple";
+      RemainAfterExit = true;
+      ExecStart = "${tunnel.up}/bin/${name}-tunnel-up";
+      ExecStopPost = "${tunnel.down}/bin/${name}-tunnel-down";
+    };
+  };
 in {
   imports = [./systemd.nix] ++ [(mkRenamedOptionModule ["vpnnamespaces"] ["vpnNamespaces"])];
 
@@ -58,7 +84,9 @@ in {
     boot.kernel.sysctl."net.ipv4.ip_forward" = 1;
     boot.kernel.sysctl."net.ipv6.conf.all.forwarding" = mkIf isIPv6Enabled 1;
 
-    systemd.services = mapAttrs' (n: v: nameValuePair n (namespaceToService n v)) config.vpnNamespaces;
+    systemd.services =
+      mapAttrs' (n: v: nameValuePair n (namespaceToService n v)) config.vpnNamespaces
+      // mapAttrs' (n: v: nameValuePair (tunnelServiceName n) (namespaceToTunnelService n v)) config.vpnNamespaces;
 
     # Make sure resolvconf path exists
     systemd.tmpfiles.rules = ["d /run/resolvconf 0755 root root"];
