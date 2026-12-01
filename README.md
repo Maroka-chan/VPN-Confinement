@@ -131,3 +131,16 @@ Until the tunnel is configured, and whenever the VPN server can't be reached, co
 > WireGuard only connects when the namespace sends traffic. If a service only accepts incoming connections through the VPN, for example through a port forward from your VPN provider, add `PersistentKeepalive = 25` to the `[Peer]` section of your WireGuard config.
 
 Check the tunnel with `systemctl status <name>-tunnel` and `sudo ip netns exec <name> wg show`.
+
+## Changing the configuration
+
+When a namespace's options change, `nixos-rebuild switch` reloads `<name>.service` instead of restarting it. The existing namespace is reconfigured in place, and confined services keep running in it. The firewall is replaced in a single step, so the kill switch stays in place throughout.
+
+After editing the WireGuard config file, apply its `Address` and `DNS` settings with `systemctl reload <name>`, and its peers with `systemctl restart <name>-tunnel`.
+
+A few changes still need the confined services to be restarted:
+
+- A changed `namespaceAddress`, if a service is bound to the old address.
+- A changed WireGuard `Address`, for connections using the old address.
+
+Stopping or restarting `<name>.service` removes the namespace, which also stops the confined services.

@@ -26,23 +26,28 @@
   # network, so it isn't ordered after network-online.target, and confined
   # services, which bind to this service, start without waiting for the
   # network or the VPN endpoint.
+  #
+  # A configuration change reloads this service instead of restarting it.
+  # The setup script then reconfigures the existing namespace, so confined
+  # services keep running in it. Restarting would recreate the namespace,
+  # and confined services can't move into a new namespace without being
+  # restarted themselves.
   namespaceToService = name: def:
-    assert builtins.stringLength name < 8; rec {
+    assert builtins.stringLength name < 8; let
+      vpnUp = import ./vpn-up.nix {inherit pkgs lib isIPv6Enabled;};
+      up = "${vpnUp name def}/bin/${name}-up";
+    in {
       description = "${name} network namespace";
       wants = ["${tunnelServiceName name}.service"];
       wantedBy = ["multi-user.target"];
-      restartTriggers = with serviceConfig; [
-        ExecStart
-        ExecStopPost
-      ];
+      reloadIfChanged = true;
 
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
 
-        ExecStart = let
-          vpnUp = import ./vpn-up.nix {inherit pkgs lib isIPv6Enabled;};
-        in "${vpnUp name def}/bin/${name}-up";
+        ExecStart = up;
+        ExecReload = up;
 
         ExecStopPost = let
           vpnDown = import ./vpn-down.nix {inherit pkgs optionalIPv6String;};
