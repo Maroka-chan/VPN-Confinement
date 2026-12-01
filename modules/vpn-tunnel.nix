@@ -33,40 +33,27 @@ in {
       done
       echo "Configured ${netnsName}0"
 
-      # Set MTU
+      # Set MTU, like wg-quick's set_mtu_up: the smallest MTU on the path to
+      # any endpoint, falling back to the default route, minus 80 bytes of
+      # WireGuard overhead.
+      #
+      # The interface was created in the host namespace before it was moved
+      # into ${netnsName}, so its encrypted packets are sent from the host
+      # namespace. The routes are therefore looked up on the host, not in
+      # ${netnsName}, where everything routes through the tunnel itself.
       mtu=2147483647
       if [[ -n $MTU ]]; then
         mtu="$MTU"
       else
-        # Detection below reads the MTU of the interface itself when the
-        # endpoint routes through it. Start from WireGuard's default, so
-        # restarting this service doesn't shrink the MTU on every run.
-        ip -n ${netnsName} link set mtu 1420 dev ${netnsName}0
-
         while read -r _ endpoint; do
           [[ $endpoint =~ ^\[?([a-z0-9:.]+)\]?:[0-9]+$ ]] || continue
-          output="$(ip -n ${netnsName} route get "''${BASH_REMATCH[1]}" || true)"
-          if [[ $output =~ mtu\ ([0-9]+) ]]; then
-            candidate="''${BASH_REMATCH[1]}"
-          elif [[ $output =~ dev\ ([^ ]+) ]] && \
-               link_out="$(ip -n ${netnsName} link show dev "''${BASH_REMATCH[1]}")" && \
-               [[ $link_out =~ mtu\ ([0-9]+) ]]; then
-            candidate="''${BASH_REMATCH[1]}"
-          else
-            continue
-          fi
-          (( candidate < mtu )) && mtu="$candidate"
+          output="$(ip route get "''${BASH_REMATCH[1]}" || true)"
+          [[ ( $output =~ mtu\ ([0-9]+) || ( $output =~ dev\ ([^ ]+) && $(ip link show dev "''${BASH_REMATCH[1]}") =~ mtu\ ([0-9]+) ) ) && ''${BASH_REMATCH[1]} -lt $mtu ]] && mtu="''${BASH_REMATCH[1]}"
         done < <(ip netns exec ${netnsName} wg show ${netnsName}0 endpoints)
 
         if [[ $mtu -eq 2147483647 ]]; then
-          output="$(ip -n ${netnsName} route show default || true)"
-          if [[ $output =~ mtu\ ([0-9]+) ]]; then
-            mtu="''${BASH_REMATCH[1]}"
-          elif [[ $output =~ dev\ ([^ ]+) ]] && \
-               link_out="$(ip -n ${netnsName} link show dev "''${BASH_REMATCH[1]}")" && \
-               [[ $link_out =~ mtu\ ([0-9]+) ]]; then
-            mtu="''${BASH_REMATCH[1]}"
-          fi
+          read -r output < <(ip route show default || true) || true
+          [[ ( $output =~ mtu\ ([0-9]+) || ( $output =~ dev\ ([^ ]+) && $(ip link show dev "''${BASH_REMATCH[1]}") =~ mtu\ ([0-9]+) ) ) && ''${BASH_REMATCH[1]} -lt $mtu ]] && mtu="''${BASH_REMATCH[1]}"
         fi
 
         [[ $mtu -gt 0 && $mtu -lt 2147483647 ]] || mtu=1500
