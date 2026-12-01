@@ -1,114 +1,45 @@
-{
-  lib,
-  optionalIPv6String,
-}: let
-  inherit (lib) concatMapStrings;
-  inherit (builtins) foldl' concatStringsSep;
-in rec {
-  generatePreroutingRules = table: namespaceAddress: namespaceAddressIPv6: portMappings:
-    concatStringsSep "\n" (
-      map (
-        portMap:
-          concatMapStrings
-          (
-            protocol:
-              ''
-                iptables -t nat -A ${table} -p ${protocol} \
-                --dport ${toString portMap.from} \
-                -j DNAT --to-destination \
-                ${namespaceAddress}:${toString portMap.to}
-              ''
-              + optionalIPv6String ''
-                ip6tables -t nat -A ${table} -p ${protocol} \
-                --dport ${toString portMap.from} \
-                -j DNAT --to-destination \
-                \[${namespaceAddressIPv6}\]:${toString portMap.to}
-              ''
-          )
-          (
-            if portMap.protocol == "both"
-            then [
-              "tcp"
-              "udp"
-            ]
-            else [portMap.protocol]
-          )
-      )
-      portMappings
-    );
+# Rule generators. Each returns a list of rules in iptables-restore format,
+# without the table header and COMMIT, so the caller can apply a whole table
+# or chain atomically.
+{lib}: let
+  inherit (lib) concatMap;
 
-  generateNetNSInputRules = netns: interface: ports:
-    concatStringsSep "\n" (
-      map (
-        port:
-          concatMapStrings
-          (
-            protocol:
-              addNetNSIPRules netns [
-                ''
-                  -A INPUT -p ${protocol} \
-                  --dport ${toString port.value} \
-                  -j ACCEPT -i ${interface}
-                ''
-              ]
-          )
-          (
-            if port.protocol == "both"
-            then [
-              "tcp"
-              "udp"
-            ]
-            else [port.protocol]
-          )
-      )
-      ports
-    );
+  protocolsOf = protocol:
+    if protocol == "both"
+    then ["tcp" "udp"]
+    else [protocol];
 
-  generatePortMapRules = netns: interface: portMappings:
-    generateNetNSInputRules netns interface (
-      foldl' (
-        acc: portMap:
-          acc
-          ++ [
-            {
-              value = portMap.to;
-              protocol = portMap.protocol;
-            }
-          ]
-      ) []
-      portMappings
-    );
+  # Accept incoming connections on an interface, for a list of
+  # { value = <port>; protocol = "tcp" | "udp" | "both"; }
+  inputAcceptRules = interface: ports:
+    concatMap (
+      port:
+        map (
+          protocol: "-A INPUT -i ${interface} -p ${protocol} -m ${protocol} --dport ${toString port.value} -j ACCEPT"
+        ) (protocolsOf port.protocol)
+    )
+    ports;
+in {
+  # Accept the `to` port of each port mapping on an interface
+  portMapInputRules = interface: portMappings:
+    inputAcceptRules interface (map (portMap: {
+        value = portMap.to;
+        inherit (portMap) protocol;
+      })
+      portMappings);
 
-  generateAllowedPortRules = netns: interface: allowedPorts: protocol:
-    generateNetNSInputRules netns interface (
-      foldl' (acc: value: acc ++ [{inherit value protocol;}]) [] allowedPorts
-    );
+  # Accept a list of ports of a single protocol on an interface
+  allowedPortInputRules = interface: ports: protocol:
+    inputAcceptRules interface (map (value: {inherit value protocol;}) ports);
 
-  addIPRules = argset:
-    concatStringsSep "\n" (
-      map (
-        args:
-          ''
-            iptables ${args}
-          ''
-          + optionalIPv6String ''
-            ip6tables ${args}
-          ''
-      )
-      argset
-    );
-
-  addNetNSIPRules = netns: argset:
-    concatStringsSep "\n" (
-      map (
-        args:
-          ''
-            ip netns exec ${netns} iptables ${args}
-          ''
-          + optionalIPv6String ''
-            ip netns exec ${netns} ip6tables ${args}
-          ''
-      )
-      argset
-    );
+  # DNAT the `from` port of each port mapping to the `to` port of an address.
+  # IPv6 addresses must be passed in brackets.
+  dnatRules = chain: address: portMappings:
+    concatMap (
+      portMap:
+        map (
+          protocol: "-A ${chain} -p ${protocol} -m ${protocol} --dport ${toString portMap.from} -j DNAT --to-destination ${address}:${toString portMap.to}"
+        ) (protocolsOf portMap.protocol)
+    )
+    portMappings;
 }

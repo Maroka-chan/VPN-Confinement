@@ -41,7 +41,7 @@
         RemainAfterExit = true;
 
         ExecStart = let
-          vpnUp = import ./vpn-up.nix {inherit pkgs lib optionalIPv6String;};
+          vpnUp = import ./vpn-up.nix {inherit pkgs lib isIPv6Enabled;};
         in "${vpnUp name def}/bin/${name}-up";
 
         ExecStopPost = let
