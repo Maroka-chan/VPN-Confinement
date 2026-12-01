@@ -92,13 +92,13 @@
   tunnelServiceName = name: "${name}-tunnel";
 
   # Sets up the namespace, its interfaces and the kill switch. Needs no
-  # network, so confined services, which bind to this service, start
-  # without waiting for the VPN endpoint.
+  # network, so it isn't ordered after network-online.target, and confined
+  # services, which bind to this service, start without waiting for the
+  # network or the VPN endpoint.
   namespaceToService = name: def:
     assert builtins.stringLength name < 8; rec {
       description = "${name} network namespace";
-      after = ["network-online.target"];
-      wants = ["network-online.target" "${tunnelServiceName name}.service"];
+      wants = ["${tunnelServiceName name}.service"];
       wantedBy = ["multi-user.target"];
       restartTriggers = with serviceConfig; [
         ExecStart
@@ -121,12 +121,17 @@
 
   # Configures WireGuard inside the namespace, retrying until the endpoint
   # resolves. Type=simple, so neither boot nor a rebuild waits for it.
+  #
+  # Ordered after network-online.target, so the first attempt is likely to
+  # succeed when the networking backend has a wait-online service. Without
+  # one the target is reached right away, and the retry loop covers it.
   namespaceToTunnelService = name: def: let
     tunnel = import ./vpn-tunnel.nix {inherit pkgs;} name def;
   in rec {
     description = "${name} WireGuard tunnel";
     bindsTo = ["${name}.service"];
-    after = ["${name}.service"];
+    wants = ["network-online.target"];
+    after = ["${name}.service" "network-online.target"];
     restartTriggers = with serviceConfig; [
       ExecStart
       ExecStopPost
