@@ -262,6 +262,53 @@
       }
     ];
 
+    # Reconfigures the namespace while a confined service runs in it
+    machine_reload = createNode [
+      {
+        # mode makes it a copy instead of a store symlink, so the test can
+        # change it at runtime
+        environment.etc."wireguard/reload.conf" = {
+          mode = "0600";
+          text = ''
+            [Interface]
+            PrivateKey = 8PZQ8felOfsPGDaAPdHaJlkf0hcCn6JGhU1DJq5Ts3M=
+            Address = 10.100.0.2/24
+            DNS = 1.1.1.1
+
+            [Peer]
+            PublicKey = ObYLOQ9jBDhE2a/Jxgzg3f+Navp0rXjkctKCelb0xEI=
+            AllowedIPs = 0.0.0.0/0
+            Endpoint = 192.0.2.1:51820
+          '';
+        };
+
+        vpnNamespaces.wg = {
+          enable = true;
+          wireguardConfigFile = "/etc/wireguard/reload.conf";
+          allowedIngress = ["192.168.0.0/24" "fd25:9ab6:6133::/64"];
+          allowedEgress = ["172.16.0.99" "fd25:9ab6:6134::99"];
+          portMappings = [9091];
+          vpn.allowedTCPPorts = [60729];
+        };
+
+        systemd.services.confined = {
+          wantedBy = ["multi-user.target"];
+          script = "sleep infinity";
+          vpnConfinement.enable = true;
+          vpnConfinement.vpnNamespace = "wg";
+        };
+
+        # The same machine with changed namespace options, to switch to
+        specialisation.changed.configuration = {
+          vpnNamespaces.wg = {
+            allowedEgress = lib.mkForce ["172.16.0.100" "fd25:9ab6:6134::99"];
+            portMappings = lib.mkForce [9091 9093];
+            vpn.allowedTCPPorts = lib.mkForce [60731];
+          };
+        };
+      }
+    ];
+
     # The endpoint is an IP address that is never reachable. Configuring
     # WireGuard doesn't need the endpoint, so the tunnel service completes.
     # The endpoint hostname has an IPv4 and an IPv6 address. The WireGuard
@@ -619,5 +666,94 @@
         endpoints = machine_dual_stack_endpoint.succeed(
           "ip netns exec wg wg show wg0 endpoints")
         assert "192.0.2.1:51820" in endpoints, endpoints
+
+    machine_reload.wait_for_unit("confined.service")
+    wait_for_tunnel(machine_reload)
+
+    def confined_state():
+        """The confined service's PID and network namespace."""
+        pid = machine_reload.succeed(
+          "systemctl show -p MainPID --value confined.service").strip()
+        netns = machine_reload.succeed(f"readlink /proc/{pid}/ns/net").strip()
+        return pid, netns
+
+    def network_state():
+        """Everything the setup script configures, to compare runs."""
+        return machine_reload.succeed(
+          "ip netns exec wg iptables -S; ip netns exec wg ip6tables -S;"
+          " iptables -t nat -S; ip6tables -t nat -S;"
+          " ip -4 -n wg rule show; ip -6 -n wg rule show;"
+          " ip -4 -n wg route show table all; ip -6 -n wg route show table all;"
+          " ip -n wg -o address show; ip -o address show dev wg-br;"
+          " cat /etc/netns/wg/resolv.conf")
+
+    with subtest("reloading the namespace keeps confined services in it"):
+        state = confined_state()
+        assert state[1] == machine_reload.succeed(
+          "ip netns exec wg readlink /proc/self/ns/net").strip()
+        network = network_state()
+
+        machine_reload.succeed("systemctl reload wg.service")
+
+        assert confined_state() == state, "the confined service was restarted"
+        # Reapplying an unchanged configuration changes nothing
+        assert network_state() == network, "reloading changed the network state"
+        wait_for_tunnel(machine_reload)
+
+    with subtest("a reload applies a changed WireGuard config"):
+        state = confined_state()
+        machine_reload.succeed(
+          "sed -i 's/DNS = 1.1.1.1/DNS = 9.9.9.9/; s|10.100.0.2/24|10.100.0.3/24|'"
+          " /etc/wireguard/reload.conf",
+          "systemctl reload wg.service")
+        assert confined_state() == state, "the confined service was restarted"
+
+        # The confined service sees the new resolv.conf through its bind mount
+        pid = state[0]
+        resolv = machine_reload.succeed(f"cat /proc/{pid}/root/etc/resolv.conf")
+        assert "nameserver 9.9.9.9" in resolv and "1.1.1.1" not in resolv, resolv
+
+        dns_fw = machine_reload.succeed("ip netns exec wg iptables -S dns-fw")
+        assert "-d 9.9.9.9/32" in dns_fw and "1.1.1.1" not in dns_fw, dns_fw
+
+        addresses = machine_reload.succeed("ip -n wg -o address show dev wg0")
+        assert "10.100.0.3/24" in addresses and "10.100.0.2" not in addresses, addresses
+
+    with subtest("switching configurations reloads instead of restarting"):
+        state = confined_state()
+        machine_reload.succeed(
+          "${nodes.machine_reload.system.build.toplevel}/specialisation/changed"
+          "/bin/switch-to-configuration test")
+        assert confined_state() == state, "the confined service was restarted"
+
+        # New port mapping and allowed VPN port, old allowed VPN port removed
+        prerouting = machine_reload.succeed("iptables -t nat -S wg-prerouting")
+        assert "--dport 9093 -j DNAT --to-destination 192.168.15.1:9093" in prerouting, prerouting
+        assert prerouting.count("-j DNAT") == 2, prerouting
+        rules = machine_reload.succeed("ip netns exec wg iptables -S INPUT")
+        assert "-A INPUT -i wg0 -p tcp -m tcp --dport 60731 -j ACCEPT" in rules, rules
+        assert "--dport 60729" not in rules, rules
+
+        # The removed allowedEgress destination is routed into the tunnel again
+        machine_reload.succeed(
+          'ip netns exec wg ip route get 172.16.0.100 | grep -q "via 192.168.15.5"',
+          'ip netns exec wg ip route get 172.16.0.99 | grep -q "dev wg0"')
+        egress = machine_reload.succeed("ip netns exec wg iptables -S OUTPUT")
+        assert "-d 172.16.0.100/32" in egress and "172.16.0.99" not in egress, egress
+        postrouting = machine_reload.succeed("iptables -t nat -S wg-postrouting")
+        assert "-d 172.16.0.100/32" in postrouting and "172.16.0.99" not in postrouting, postrouting
+
+        # The host jumps into the namespace's chains exactly once
+        for fw in ["iptables", "ip6tables"]:
+            nat = machine_reload.succeed(f"{fw} -t nat -S")
+            assert nat.count("-A PREROUTING -j wg-prerouting") == 1, nat
+            assert nat.count("-A POSTROUTING -j wg-postrouting") == 1, nat
+
+    with subtest("stopping the namespace stops confined services and removes it"):
+        machine_reload.succeed("systemctl stop wg.service")
+        machine_reload.fail("systemctl is-active confined.service")
+        machine_reload.fail("test -e /run/netns/wg")
+        machine_reload.fail("test -e /run/vpn-confinement/wg.routes")
+        machine_reload.fail("iptables -t nat -S wg-prerouting")
   '';
 }
