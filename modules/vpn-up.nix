@@ -20,6 +20,8 @@
   utils = import ../lib/utils.nix {inherit lib;};
   inherit (utils) isValidIPv4;
 
+  parseWgConfig = import ./wg-config.nix;
+
   routeDestinations = lib.unique (def.allowedEgress ++ def.allowedIngress);
 in
   pkgs.writeShellApplication {
@@ -60,46 +62,8 @@ in
       ip link add ${netnsName}0 type wireguard
       ip link set ${netnsName}0 netns ${netnsName}
 
-      # Strips the config of wg-quick settings
-      WG_CONFIG=""
-      ADDRESSES=()
-      DNS_SERVERS=()
-      DNS_SEARCH=()
-      MTU=""
-      interface_section=0
-      shopt -s nocasematch extglob
-      while IFS= read -r line || [[ -n $line ]]; do
-        stripped="''${line%%#*}"
-        key="''${stripped%%=*}"
-        key="''${key##*([[:space:]])}"; key="''${key%%*([[:space:]])}"
-        value="''${stripped#*=}"
-        value="''${value##*([[:space:]])}"; value="''${value%%*([[:space:]])}"
-
-        [[ $key == \[*\] ]] && interface_section=0
-        [[ $key == "[Interface]" ]] && interface_section=1
-
-        # Strip wg-quick settings from [Interface] section
-        if (( interface_section )); then
-          # shellcheck disable=SC2206
-          case "$key" in
-            Address) ADDRESSES+=( ''${value//,/ } ); continue ;;
-            MTU) MTU="$value"; continue ;;
-            DNS)
-              for v in ''${value//,/ }; do
-                [[ $v =~ (^[0-9.]+$)|(^.*:.*$) ]] && DNS_SERVERS+=( "$v" ) || DNS_SEARCH+=( "$v" )
-              done
-              continue
-              ;;
-            Table|PreUp|PreDown|PostUp|PostDown|SaveConfig)
-              # Strip these settings but don't store them
-              continue
-              ;;
-          esac
-        fi
-
-        WG_CONFIG+="$line"$'\n'
-      done < "${def.wireguardConfigFile}"
-      shopt -u nocasematch extglob
+      # Parse the WireGuard config
+      ${parseWgConfig def.wireguardConfigFile}
 
       # Throw error when DNS is unset
       if [[ ''${#DNS_SERVERS[@]} -eq 0 ]]; then
