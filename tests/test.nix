@@ -283,6 +283,17 @@
           wireguardConfigFile = "/etc/wireguard/unreachable.conf";
         };
 
+        # A host route to the endpoint with a distinct MTU, so the test can
+        # tell that MTU detection looks up the route on the host, like
+        # wg-quick, and not inside the namespace
+        networking.interfaces.eth1.ipv4.routes = [
+          {
+            address = "192.0.2.1";
+            prefixLength = 32;
+            options.mtu = "1400";
+          }
+        ];
+
         systemd.services.confined = {
           wantedBy = ["multi-user.target"];
           script = "sleep infinity";
@@ -515,6 +526,12 @@
         endpoints = machine_unreachable_endpoint.succeed(
           "ip netns exec wg wg show wg0 endpoints")
         assert "192.0.2.1:51820" in endpoints, endpoints
+
+    with subtest("the MTU is derived from the host route to the endpoint"):
+        # host route MTU 1400, minus 80 bytes of WireGuard overhead
+        mtu = machine_unreachable_endpoint.succeed(
+          "ip netns exec wg cat /sys/class/net/wg0/mtu").strip()
+        assert mtu == "1320", f"expected MTU 1320, got {mtu}"
 
     with subtest("stopping the tunnel removes the peers but keeps the namespace"):
         mtu = machine_unreachable_endpoint.succeed(
