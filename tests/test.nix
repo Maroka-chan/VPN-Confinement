@@ -700,6 +700,24 @@
         assert network_state() == network, "reloading changed the network state"
         wait_for_tunnel(machine_reload)
 
+    with subtest("a reload removes routes that aren't configured"):
+        # Routes the setup script never added, so it can't know them from
+        # an earlier run
+        machine_reload.succeed(
+          "ip -n wg route add 172.16.0.55 via 192.168.15.5",
+          "ip -6 -n wg route add fd25:9ab6:6134::55 via fd93:9701:1d00::1",
+          "systemctl reload wg.service")
+        routes = machine_reload.succeed(
+          "ip -n wg route show; ip -6 -n wg route show")
+        assert "172.16.0.55" not in routes and "fd25:9ab6:6134::55" not in routes, routes
+        # Configured routes and the kernel's subnet routes stay
+        assert network_state() == network, "reloading changed the network state"
+        # The scratch table used for the comparison is left empty
+        scratch = machine_reload.succeed(
+          "ip -n wg route show table 51821 2>/dev/null;"
+          " ip -6 -n wg route show table 51821 2>/dev/null; true")
+        assert scratch.strip() == "", scratch
+
     with subtest("a reload applies a changed WireGuard config"):
         state = confined_state()
         machine_reload.succeed(
@@ -753,7 +771,6 @@
         machine_reload.succeed("systemctl stop wg.service")
         machine_reload.fail("systemctl is-active confined.service")
         machine_reload.fail("test -e /run/netns/wg")
-        machine_reload.fail("test -e /run/vpn-confinement/wg.routes")
         machine_reload.fail("iptables -t nat -S wg-prerouting")
   '';
 }
