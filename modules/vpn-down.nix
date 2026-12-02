@@ -19,7 +19,6 @@ pkgs.writeShellApplication {
     ip link del ${netnsName}-br
     ip link del veth-${netnsName}-br
     rm -rf /etc/netns/${netnsName}
-    rm -f /run/vpn-confinement/${netnsName}.routes
 
     # Delete prerouting rules
     while read -r rule

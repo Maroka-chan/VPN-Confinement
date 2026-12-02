@@ -22,6 +22,9 @@
   vethHost = "veth-${netnsName}-br";
 
   routeDestinations = unique (def.allowedEgress ++ def.allowedIngress);
+  # Routing table the setup script uses to compare routes. It is empty
+  # outside the script.
+  scratchTable = "51821";
   ipv4Only = filter isValidIPv4;
   ipv6Only = list: optionals isIPv6Enabled (filter (x: !isValidIPv4 x) list);
 
@@ -183,17 +186,50 @@ in
         done
       }
 
-      # Routes a destination through the bridge.
-      #   bridge_route <-4|-6> <destination> <bridge address>
-      bridge_route() {
-        case $2 in
-          # Would replace the default route through the tunnel. `add` fails
-          # loudly on the conflict instead.
-          0.0.0.0/0|::/0|default)
-            ip "$1" -n ${netnsName} route add "$2" via "$3" ;;
-          *)
-            ip "$1" -n ${netnsName} route replace "$2" via "$3" ;;
-        esac
+      # Makes the namespace's routes through the bridge exactly the given
+      # ones. Routes that stay are updated in place, so they keep working
+      # throughout.
+      #   sync_bridge_routes <-4|-6> <bridge address> <destination>...
+      sync_bridge_routes() {
+        local ip_cmd=( ip "$1" -n ${netnsName} ) via=$2 dst
+        shift 2
+
+        # Let the kernel normalize the destinations, by adding them to a
+        # scratch table and listing them, so they can be compared with the
+        # routes in the main table. The kernel lists 127.0.0.1/32 as
+        # 127.0.0.1, for example, and IPv6 addresses in their shortest form.
+        local -A wanted=()
+        "''${ip_cmd[@]}" route flush table ${scratchTable} 2>/dev/null || true
+        for dst in "$@"; do
+          "''${ip_cmd[@]}" route replace "$dst" via "$via" table ${scratchTable}
+        done
+        # The table doesn't exist when there are no destinations
+        while read -r dst _; do
+          wanted[$dst]=1
+        done < <("''${ip_cmd[@]}" route show table ${scratchTable} 2>/dev/null)
+        "''${ip_cmd[@]}" route flush table ${scratchTable} 2>/dev/null || true
+
+        # Add or update the configured routes
+        for dst in "$@"; do
+          case $dst in
+            # Would replace the default route through the tunnel. `add`
+            # fails loudly on the conflict instead.
+            0.0.0.0/0|::/0|default)
+              "''${ip_cmd[@]}" route add "$dst" via "$via" ;;
+            *)
+              "''${ip_cmd[@]}" route replace "$dst" via "$via" ;;
+          esac
+        done
+
+        # Remove routes that are no longer configured. Routes added with
+        # `ip` have the protocol "boot", unlike the routes the kernel adds
+        # for the interfaces' subnets. This also removes routes added to the
+        # namespace by hand. The default route through the tunnel is set up
+        # separately.
+        while read -r dst _; do
+          [[ $dst == default || -n ''${wanted[$dst]-} ]] \
+            || "''${ip_cmd[@]}" route del "$dst" proto boot
+        done < <("''${ip_cmd[@]}" route show proto boot)
       }
 
       # Sends DNS over a protocol through the tunnel's routing table, unless
@@ -282,33 +318,12 @@ in
       # in both lists cannot fail the script, while a genuinely conflicting
       # route (a full range colliding with the tunnel default) still fails
       # loudly instead of silently replacing it.
-      #
-      # Routes from a previous run that are no longer configured are listed
-      # in a state file and removed afterwards.
-      routes_file=/run/vpn-confinement/${netnsName}.routes
-      mkdir -p /run/vpn-confinement
-      declare -A routes=()
       routes_v4=( ${escapeShellArgs (ipv4Only routeDestinations)} )
-      for x in "''${routes_v4[@]}"; do
-        bridge_route -4 "$x" ${def.bridgeAddress}
-        routes["-4 $x"]=1
-      done
+      sync_bridge_routes -4 ${def.bridgeAddress} "''${routes_v4[@]}"
       ${optionalString isIPv6Enabled ''
         routes_v6=( ${escapeShellArgs (ipv6Only routeDestinations)} )
-        for x in "''${routes_v6[@]}"; do
-          bridge_route -6 "$x" ${def.bridgeAddressIPv6}
-          routes["-6 $x"]=1
-        done
+        sync_bridge_routes -6 ${def.bridgeAddressIPv6} "''${routes_v6[@]}"
       ''}
-      if [[ -f $routes_file ]]; then
-        while read -r family x; do
-          [[ -n $x && -z ''${routes["$family $x"]-} ]] || continue
-          ip "$family" -n ${netnsName} route del "$x" || true
-        done < "$routes_file"
-      fi
-      for route in "''${!routes[@]}"; do
-        echo "$route"
-      done > "$routes_file"
 
       # Force all DNS traffic (port 53 TCP/UDP) through
       # the WireGuard interface via policy routing.
