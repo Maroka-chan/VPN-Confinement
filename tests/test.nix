@@ -264,6 +264,37 @@
 
     # The endpoint is an IP address that is never reachable. Configuring
     # WireGuard doesn't need the endpoint, so the tunnel service completes.
+    # The endpoint hostname has an IPv4 and an IPv6 address. The WireGuard
+    # address includes IPv6, so the namespace routes IPv6 into the tunnel,
+    # but the host has no route to the endpoint's IPv6 address. The
+    # encrypted traffic leaves from the host, so the endpoint must be IPv4,
+    # as wg-quick would pick.
+    machine_dual_stack_endpoint = createNode [
+      {
+        environment.etc."wireguard/dual-stack.conf".text = ''
+          [Interface]
+          PrivateKey = 8PZQ8felOfsPGDaAPdHaJlkf0hcCn6JGhU1DJq5Ts3M=
+          Address = 10.100.0.2/24, 2001:db8:100::2/64
+          DNS = 1.1.1.1
+
+          [Peer]
+          PublicKey = ObYLOQ9jBDhE2a/Jxgzg3f+Navp0rXjkctKCelb0xEI=
+          AllowedIPs = 0.0.0.0/0, ::/0
+          Endpoint = vpn.example.test:51820
+        '';
+
+        networking.hosts = {
+          "192.0.2.1" = ["vpn.example.test"];
+          "2001:db8:ffff::1" = ["vpn.example.test"];
+        };
+
+        vpnNamespaces.wg = {
+          enable = true;
+          wireguardConfigFile = "/etc/wireguard/dual-stack.conf";
+        };
+      }
+    ];
+
     machine_unreachable_endpoint = createNode [
       {
         environment.etc."wireguard/unreachable.conf".text = ''
@@ -561,5 +592,26 @@
     with subtest("restarting the namespace also brings the tunnel back"):
         machine_unreachable_endpoint.succeed("systemctl restart wg.service")
         wait_for_tunnel(machine_unreachable_endpoint)
+
+    with subtest("an endpoint hostname resolves like on the host"):
+        wait_for_tunnel(machine_dual_stack_endpoint)
+        # Take away the host's IPv6 default route, from the test VM's user
+        # network, so the host has no route to the endpoint's IPv6 address
+        machine_dual_stack_endpoint.succeed(
+          "ip -6 route del default",
+          "systemctl restart wg-tunnel.service")
+        wait_for_tunnel(machine_dual_stack_endpoint)
+        # The namespace would pick the IPv6 address, as it routes IPv6 into
+        # the tunnel, while the host picks IPv4
+        host_first = machine_dual_stack_endpoint.succeed(
+          "getent ahosts vpn.example.test").split()[0]
+        assert host_first == "192.0.2.1", host_first
+        netns_first = machine_dual_stack_endpoint.succeed(
+          "ip netns exec wg getent ahosts vpn.example.test").split()[0]
+        assert netns_first == "2001:db8:ffff::1", netns_first
+
+        endpoints = machine_dual_stack_endpoint.succeed(
+          "ip netns exec wg wg show wg0 endpoints")
+        assert "192.0.2.1:51820" in endpoints, endpoints
   '';
 }
