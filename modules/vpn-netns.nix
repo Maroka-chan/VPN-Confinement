@@ -2,20 +2,19 @@
   pkgs,
   lib,
   config,
-  options,
   ...
 }: let
   inherit
     (lib)
     mkIf
     mkMerge
-    mkDefault
     mkOption
     mkRenamedOptionModule
     nameValuePair
     mapAttrs'
     mapAttrsToList
     listToAttrs
+    optional
     optionalString
     concatMap
     concatStringsSep
@@ -50,6 +49,27 @@
   }:
     any (m: m.from == service.port && (m.protocol == dnssdProtocol service || m.protocol == "both"))
     portMappings;
+
+  # resolved's MulticastDNS setting from the host's configuration, or null if
+  # it isn't set. Newer NixOS sets it in services.resolved.settings, older
+  # NixOS in services.resolved.extraConfig, where the last assignment wins.
+  resolvedMulticastDNS = let
+    fromSettings = config.services.resolved.settings.Resolve.MulticastDNS or null;
+    assignment = "[[:space:]]*MulticastDNS[[:space:]]*=[[:space:]]*([^[:space:]#]*).*";
+    fromExtraConfig =
+      lib.findFirst (value: value != null) null
+      (map (line: lib.mapNullable lib.head (builtins.match assignment line))
+        (lib.reverseList (lib.splitString "\n" (config.services.resolved.extraConfig or ""))));
+  in
+    if fromSettings != null
+    then fromSettings
+    else fromExtraConfig;
+
+  # Unset means resolved's default, which is on
+  resolvedMulticastDNSOn =
+    resolvedMulticastDNS
+    == null
+    || lib.elem (lib.toLower (toString resolvedMulticastDNS)) ["yes" "true" "on" "1"];
 
   dnssdFile = {service, ...}: ''
     [Service]
@@ -127,24 +147,20 @@ in {
         })
         dnssdServices;
 
-      warnings = lib.optional (config.services.avahi.enable or false) ''
-        vpnNamespaces.*.dnssd announces services with systemd-resolved's mDNS responder,
-        but avahi is enabled too. Two mDNS responders on one host conflict; disable one.
-      '';
+      warnings =
+        optional (config.services.avahi.enable or false) ''
+          vpnNamespaces.*.dnssd announces services with systemd-resolved's mDNS responder,
+          but avahi is enabled too. Two mDNS responders on one host conflict; disable one.
+        ''
+        ++ optional (!resolvedMulticastDNSOn) ''
+          vpnNamespaces.*.dnssd announces services with systemd-resolved's mDNS responder,
+          but resolved's MulticastDNS is set to "${toString resolvedMulticastDNS}", so nothing
+          is announced. Set it to "yes", or leave it unset.
+        '';
 
       environment.etc = listToAttrs (map (s:
         nameValuePair "systemd/dnssd/${s.fileName}.dnssd" {text = dnssdFile s;})
       dnssdServices);
-
-      # resolved's default, set in case a build or the host changes it. Links
-      # follow this setting unless configured otherwise, which includes
-      # NetworkManager's connections. Only systemd-networkd turns mDNS off on
-      # its networks unless configured, and only the host knows which one is
-      # the LAN (see the dnssd option).
-      services.resolved =
-        if options.services.resolved ? settings
-        then {settings.Resolve.MulticastDNS = mkDefault "yes";}
-        else {extraConfig = "MulticastDNS=yes";};
 
       networking.firewall.allowedUDPPorts = [5353];
     })
