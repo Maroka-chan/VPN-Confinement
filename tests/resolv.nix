@@ -22,6 +22,13 @@
 
     services.resolved.enable = true;
 
+    # resolved synthesizes the name _gateway for the default gateway, so the
+    # test has a name that only resolved can answer
+    networking.defaultGateway = {
+      address = "192.168.1.254";
+      interface = "eth1";
+    };
+
     vpnNamespaces.wg = {
       enable = true;
       wireguardConfigFile = "/etc/wireguard/wg0.conf";
@@ -65,5 +72,20 @@
     with subtest("resolved's socket isn't reachable from confined services"):
         pid = machine.succeed("systemctl show -p MainPID --value confined.service").strip()
         machine.fail(f"nsenter -t {pid} -m test -e /run/systemd/resolve/io.systemd.Resolve")
+
+    with subtest("name lookups in confined services can't go through resolved"):
+        pid = machine.succeed("systemctl show -p MainPID --value confined.service").strip()
+        in_service = f"nsenter -t {pid} -m -n"
+
+        # The host resolves _gateway, through resolved
+        out = machine.succeed("getent ahostsv4 _gateway")
+        assert "192.168.1.254" in out, out
+
+        # Lookups work in the confined service, here from /etc/hosts
+        machine.succeed(f"{in_service} getent ahosts localhost")
+
+        # But resolved can't be asked, so only the VPN's DNS server is left,
+        # which doesn't know _gateway and isn't reachable here anyway
+        machine.fail(f"{in_service} getent ahosts _gateway")
   '';
 }
