@@ -83,6 +83,15 @@ in {
       };
     });
 
+    # systemd-networkd sets mDNS per link from the network's MulticastDNS,
+    # which defaults to off. The LAN network enables it, as the README
+    # describes.
+    servernd = server {
+      networking.useNetworkd = true;
+      # The network networkd generates for the test network's interface
+      systemd.network.networks."40-eth1".networkConfig.MulticastDNS = true;
+    };
+
     # A LAN client looking for the services, like a TV or phone app would
     client = {pkgs, ...}: {
       services.avahi = {
@@ -117,7 +126,7 @@ in {
     start_all()
     client.wait_for_unit("avahi-daemon.service")
 
-    servers = [server, servernm]
+    servers = [server, servernm, servernd]
 
     for machine in servers:
         machine.wait_for_unit("systemd-resolved.service")
@@ -133,6 +142,8 @@ in {
         servernm.succeed("nmcli -g connection.mdns connection show lan | grep -x -- -1")
         servernm.wait_until_succeeds("resolvectl mdns eth1 | grep -E ': yes$'", timeout=60)
 
+    with subtest("systemd-networkd passes the LAN network's mDNS setting to resolved"):
+        servernd.wait_until_succeeds("resolvectl mdns eth1 | grep -E ': yes$'", timeout=60)
 
     # Forget anything announced while the servers were starting, so only
     # current answers count
@@ -170,8 +181,9 @@ in {
           " > /tmp/servernm-mdns.txt 2>&1 &)",
           "sleep 2")
 
-        # The other server is found, so the client is browsing
+        # The other servers are found, so the client is browsing
         find_announcement("Web on server")
+        find_announcement("Web on servernd")
         out = client.succeed("avahi-browse --resolve --parsable --terminate _testweb._tcp")
         assert "servernm" not in out, out
 
