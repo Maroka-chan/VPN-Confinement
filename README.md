@@ -98,18 +98,27 @@ vpnNamespaces.wg = {
 as that is where clients on the LAN connect. `%H` in `name` is replaced with
 the host name.
 
-This enables mDNS in systemd-resolved and opens UDP port 5353. mDNS must also
-be enabled on the LAN link, which depends on what manages it:
+This enables mDNS in systemd-resolved and opens UDP port 5353. The services are
+announced on every link where mDNS is enabled, which depends on what manages
+the link:
 
-- **NetworkManager:** done automatically, as the default for connections that
-  don't set `connection.mdns` themselves.
-- **systemd-networkd:** enable it on your LAN network:
+- **NetworkManager:** every connection, unless it sets `connection.mdns`
+  itself.
+- **systemd-networkd:** no network, unless it enables mDNS. Enable it on your
+  LAN network:
   ```nix
   systemd.network.networks."<lan network>".networkConfig.MulticastDNS = true;
   ```
 - **NixOS's default scripted networking**, used when neither of the above is
-  enabled: nothing to do. Nothing configures mDNS on the link, so it follows
-  resolved's global mDNS setting, which `dnssd` turns on.
+  enabled: every link. Nothing configures mDNS on the link, so it follows
+  resolved's global mDNS setting, which `dnssd` sets to on.
+
+To stop announcing on a NetworkManager connection, such as public Wi-Fi, limit
+its mDNS to looking up names, then reconnect:
+
+```
+nmcli connection modify "<connection>" connection.mdns resolve
+```
 
 Check the announcement from another machine on the LAN with
 `avahi-browse --resolve --terminate _http._tcp`. Don't also enable avahi on
