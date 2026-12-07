@@ -7,6 +7,7 @@ in {
   up = pkgs.writeShellApplication {
     name = "${netnsName}-tunnel-up";
     runtimeInputs = with pkgs; [
+      getent
       iproute2
       wireguard-tools
     ];
@@ -15,17 +16,55 @@ in {
     text = ''
       ${parseWgConfig def.wireguardConfigFile}
 
-      # wg resolves endpoint hostnames while parsing the config and gives up
-      # on errors it considers permanent, which is what DNS often returns
-      # while the network is still coming up. Retry in this loop instead, so
-      # the tunnel comes up whenever resolution starts working.
-      # WG_ENDPOINT_RESOLUTION_RETRIES=0 turns off wg's own retries, so every
-      # failure is logged here.
+      # Prints the config with each Endpoint hostname replaced by its first
+      # address, resolved on the host like wg-quick does. wg would resolve it
+      # in the namespace instead, which orders the addresses by the
+      # namespace's routes. Those send everything into the tunnel, so an IPv6
+      # address can come first even when the host, which sends the encrypted
+      # traffic, has no route to it.
+      resolve_endpoints() {
+        local line stripped key value host port addresses address
+        shopt -s nocasematch extglob
+        while IFS= read -r line; do
+          stripped="''${line%%#*}"
+          key="''${stripped%%=*}"
+          key="''${key##*([[:space:]])}"; key="''${key%%*([[:space:]])}"
+          value="''${stripped#*=}"
+          value="''${value##*([[:space:]])}"; value="''${value%%*([[:space:]])}"
+          host="''${value%:*}"
+          port="''${value##*:}"
+
+          # Leave everything but hostnames alone, including IPv4 addresses
+          # and bracketed IPv6 addresses
+          if [[ $key == Endpoint && $port =~ ^[0-9]+$ && $host != *:* \
+                && $host != \[* && ! $host =~ ^[0-9.]+$ ]]; then
+            if ! addresses="$(getent ahosts "$host")"; then
+              echo "Can't resolve $host" >&2
+              return 1
+            fi
+            address="''${addresses%%[[:space:]]*}"
+            if [[ $address == *:* ]]; then
+              line="Endpoint = [$address]:$port"
+            else
+              line="Endpoint = $address:$port"
+            fi
+          fi
+          printf '%s\n' "$line"
+        done < <(printf '%s' "$WG_CONFIG")
+      }
+
+      configure() {
+        local config
+        config="$(resolve_endpoints)" || return 1
+        ip netns exec ${netnsName} \
+          wg setconf ${netnsName}0 <(printf '%s' "$config")
+      }
+
+      # Resolving fails while DNS doesn't work yet, for example while the
+      # network is still coming up. Retry until it works, so the tunnel comes
+      # up then.
       delay=1
-      until err="$(
-        WG_ENDPOINT_RESOLUTION_RETRIES=0 ip netns exec ${netnsName} \
-          wg setconf ${netnsName}0 <(printf '%s' "$WG_CONFIG") 2>&1
-      )"; do
+      until err="$(configure 2>&1)"; do
         echo "Failed to configure ${netnsName}0: $err" >&2
         echo "Retrying in ''${delay}s" >&2
         sleep "$delay"
