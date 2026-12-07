@@ -1,4 +1,43 @@
-{lib, ...}: let
+{
+  config,
+  lib,
+  ...
+}: let
+  # Whether a host announcing a service warns that resolved's MulticastDNS
+  # keeps it from being announced. Only evaluates the host, without a VM.
+  warnsAboutMulticastDNS = resolvedExtraConfig: let
+    host = import "${config.hostPkgs.path}/nixos/lib/eval-config.nix" {
+      inherit (config.hostPkgs.stdenv.hostPlatform) system;
+      modules = [
+        ../modules/vpn-netns.nix
+        {
+          boot.loader.grub.enable = false;
+          fileSystems."/".device = "/dev/null";
+          system.stateVersion = "24.05";
+
+          services.resolved = {
+            enable = true;
+            extraConfig = resolvedExtraConfig;
+          };
+
+          vpnNamespaces.wg = {
+            enable = true;
+            wireguardConfigFile = "/etc/wireguard/wg0.conf";
+            portMappings = [3000];
+            dnssd = [
+              {
+                name = "Web";
+                type = "_testweb._tcp";
+                port = 3000;
+              }
+            ];
+          };
+        }
+      ];
+    };
+  in
+    lib.any (lib.hasInfix "resolved's MulticastDNS is set") host.config.warnings;
+
   # Runs a web server inside the VPN namespace and announces it over mDNS
   server = extra: {
     pkgs,
@@ -102,7 +141,17 @@ in {
     };
   };
 
-  testScript = ''
+  # resolved's MulticastDNS is checked when the configuration is evaluated
+  testScript = assert lib.assertMsg (!warnsAboutMulticastDNS "")
+  "warned about MulticastDNS, but it isn't set";
+  assert lib.assertMsg (warnsAboutMulticastDNS "MulticastDNS=no")
+  "didn't warn about MulticastDNS=no";
+  assert lib.assertMsg (warnsAboutMulticastDNS "MulticastDNS=resolve")
+  "didn't warn about MulticastDNS=resolve";
+  assert lib.assertMsg (!warnsAboutMulticastDNS "MulticastDNS=yes")
+  "warned about MulticastDNS=yes";
+  assert lib.assertMsg (!warnsAboutMulticastDNS "MulticastDNS=no\nMulticastDNS=yes")
+  "warned about MulticastDNS, but the last assignment turns it on"; ''
     def ip_of(machine):
         return machine.succeed("ip -4 -o addr show eth1 | awk '{print $4}' | cut -d/ -f1").strip()
 

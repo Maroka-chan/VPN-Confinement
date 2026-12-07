@@ -275,7 +275,9 @@ in {
         systemd-networkd networks that don't enable it, e.g. with
         `systemd.network.networks.<lan>.networkConfig.MulticastDNS = true;`.
         Opens UDP port 5353 in the firewall on all interfaces, so resolved
-        can answer queries for the services.
+        can answer queries for the services. If resolved's `MulticastDNS` is
+        set to anything but `yes`, nothing is announced, and the module warns
+        about it.
 
         To keep a NetworkManager connection, such as public Wi-Fi, from
         announcing and answering, set its `connection.mdns` to `resolve`.

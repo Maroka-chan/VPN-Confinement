@@ -107,7 +107,8 @@ systemd.network.networks."<lan network>".networkConfig.MulticastDNS = true;
 ```
 
 `dnssd` also opens UDP port 5353 in the firewall on all interfaces, so
-resolved can answer queries for the services.
+resolved can answer queries for the services. If resolved's `MulticastDNS` is
+set to anything but `yes`, nothing is announced, and the module warns about it.
 
 To keep a NetworkManager connection, such as public Wi-Fi, from announcing and
 answering, limit its mDNS to looking up names, then reconnect:
