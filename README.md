@@ -98,23 +98,19 @@ vpnNamespaces.wg = {
 as that is where clients on the LAN connect. `%H` in `name` is replaced with
 the host name.
 
-This enables mDNS in systemd-resolved and opens UDP port 5353. The services are
-announced on every link where mDNS is enabled, which depends on what manages
-the link:
+systemd-resolved announces the services on every link where mDNS is enabled.
+By default, that's every link, except systemd-networkd networks that don't
+enable it. To announce on such a network, enable it there:
 
-- **NetworkManager:** every connection, unless it sets `connection.mdns`
-  itself.
-- **systemd-networkd:** no network, unless it enables mDNS. Enable it on your
-  LAN network:
-  ```nix
-  systemd.network.networks."<lan network>".networkConfig.MulticastDNS = true;
-  ```
-- **NixOS's default scripted networking**, used when neither of the above is
-  enabled: every link. Nothing configures mDNS on the link, so it follows
-  resolved's global mDNS setting, which `dnssd` sets to on.
+```nix
+systemd.network.networks."<lan network>".networkConfig.MulticastDNS = true;
+```
 
-To stop announcing on a NetworkManager connection, such as public Wi-Fi, limit
-its mDNS to looking up names, then reconnect:
+`dnssd` also opens UDP port 5353 in the firewall on all interfaces, so
+resolved can answer queries for the services.
+
+To keep a NetworkManager connection, such as public Wi-Fi, from announcing and
+answering, limit its mDNS to looking up names, then reconnect:
 
 ```
 nmcli connection modify "<connection>" connection.mdns resolve

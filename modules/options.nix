@@ -270,17 +270,15 @@ in {
         the host announces them instead, with its own address and the mapped
         port, using systemd-resolved.
 
-        Requires systemd-resolved. The services are announced on every link
-        where mDNS is enabled, which depends on what manages the link:
-        - NetworkManager: every connection, unless it sets `connection.mdns`
-          itself. Set it to `resolve` on connections that shouldn't announce,
-          such as public Wi-Fi.
-        - systemd-networkd: no network, unless it enables mDNS, e.g.
-          `systemd.network.networks.<lan>.networkConfig.MulticastDNS = true;`.
-        - NixOS's default scripted networking, used when neither of the
-          above is enabled: every link. Nothing configures mDNS on the link,
-          so it follows resolved's global mDNS setting, which this option
-          sets to on.
+        Requires systemd-resolved, which announces the services on every
+        link where mDNS is enabled. By default, that's every link, except
+        systemd-networkd networks that don't enable it, e.g. with
+        `systemd.network.networks.<lan>.networkConfig.MulticastDNS = true;`.
+        Opens UDP port 5353 in the firewall on all interfaces, so resolved
+        can answer queries for the services.
+
+        To keep a NetworkManager connection, such as public Wi-Fi, from
+        announcing and answering, set its `connection.mdns` to `resolve`.
 
         Don't also enable avahi on the same host: avahi and systemd-resolved
         would both answer mDNS queries, and their answers conflict.
