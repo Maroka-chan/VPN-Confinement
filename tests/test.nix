@@ -772,5 +772,27 @@
         machine_reload.fail("systemctl is-active confined.service")
         machine_reload.fail("test -e /run/netns/wg")
         machine_reload.fail("iptables -t nat -S wg-prerouting")
+
+    with subtest("starting succeeds with chains left over from a failed teardown"):
+        # What a teardown that fails partway leaves behind (issue #50): the
+        # host's nat chains, the jumps into them and a rule
+        for fw in ["iptables", "ip6tables"]:
+            machine_reload.succeed(
+              f"{fw} -t nat -N wg-prerouting",
+              f"{fw} -t nat -A PREROUTING -j wg-prerouting",
+              f"{fw} -t nat -A wg-prerouting -p tcp -m tcp --dport 1234 -j RETURN",
+              f"{fw} -t nat -N wg-postrouting",
+              f"{fw} -t nat -A POSTROUTING -j wg-postrouting")
+
+        machine_reload.succeed("systemctl start wg.service")
+
+        for fw in ["iptables", "ip6tables"]:
+            nat = machine_reload.succeed(f"{fw} -t nat -S")
+            # The leftover chains are reused, not added again
+            assert nat.count("-A PREROUTING -j wg-prerouting") == 1, nat
+            assert nat.count("-A POSTROUTING -j wg-postrouting") == 1, nat
+            # and refilled with the configured rules only
+            assert "--dport 1234" not in nat, nat
+            assert "--dport 9091" in nat, nat
   '';
 }
