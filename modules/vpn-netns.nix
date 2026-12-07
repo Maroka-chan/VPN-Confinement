@@ -136,15 +136,15 @@ in {
         nameValuePair "systemd/dnssd/${s.fileName}.dnssd" {text = dnssdFile s;})
       dnssdServices);
 
+      # resolved's default, set in case a build or the host changes it. Links
+      # follow this setting unless configured otherwise, which includes
+      # NetworkManager's connections. Only systemd-networkd turns mDNS off on
+      # its networks unless configured, and only the host knows which one is
+      # the LAN (see the dnssd option).
       services.resolved =
         if options.services.resolved ? settings
         then {settings.Resolve.MulticastDNS = mkDefault "yes";}
         else {extraConfig = "MulticastDNS=yes";};
-
-      # Links follow resolved's global mDNS setting unless configured
-      # otherwise, which includes NetworkManager's connections. Only
-      # systemd-networkd turns it off on its networks unless configured, and
-      # only the host knows which one is the LAN (see the dnssd option).
 
       networking.firewall.allowedUDPPorts = [5353];
     })
