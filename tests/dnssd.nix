@@ -55,8 +55,8 @@ in {
     # global setting there
     server = server {};
 
-    # NetworkManager sets mDNS per link from connection.mdns, which defaults to
-    # "no"; the module makes it "yes" for connections that don't set it
+    # NetworkManager leaves resolved's mDNS setting alone on connections that
+    # don't set connection.mdns, so they follow resolved's global setting
     servernm = server ({
       config,
       lib,
@@ -89,7 +89,7 @@ in {
         enable = true;
         openFirewall = true;
       };
-      environment.systemPackages = [pkgs.avahi pkgs.curl];
+      environment.systemPackages = [pkgs.avahi pkgs.curl pkgs.tcpdump];
     };
   };
 
@@ -117,7 +117,9 @@ in {
     start_all()
     client.wait_for_unit("avahi-daemon.service")
 
-    for machine in [server, servernm]:
+    servers = [server, servernm]
+
+    for machine in servers:
         machine.wait_for_unit("systemd-resolved.service")
         machine.wait_for_unit("wg.service")
         machine.wait_for_unit("web.service")
@@ -126,18 +128,18 @@ in {
     with subtest("without a network manager, the LAN link uses resolved's global mDNS setting"):
         server.succeed("resolvectl mdns eth1 | grep -E ': yes$'")
 
-    with subtest("NetworkManager connections get mDNS enabled by default"):
+    with subtest("NetworkManager connections use resolved's global mDNS setting"):
         servernm.wait_until_succeeds("nmcli -t -f GENERAL.STATE connection show lan | grep activated", timeout=60)
-        servernm.succeed("grep -x 'connection.mdns=2' /etc/NetworkManager/NetworkManager.conf")
-        # NetworkManager passed the connection's mDNS setting on to resolved
+        servernm.succeed("nmcli -g connection.mdns connection show lan | grep -x -- -1")
         servernm.wait_until_succeeds("resolvectl mdns eth1 | grep -E ': yes$'", timeout=60)
+
 
     # Forget anything announced while the servers were starting, so only
     # current answers count
     client.succeed("systemctl restart avahi-daemon.service")
     client.wait_for_unit("avahi-daemon.service")
 
-    for machine in [server, servernm]:
+    for machine in servers:
         with subtest(f"{machine.name}: announced with the host's address and mapped port"):
             fields = find_announcement(f"Web on {machine.name}")
             address, port, txt = fields[7], fields[8], fields[9]
@@ -151,5 +153,30 @@ in {
         with subtest(f"{machine.name}: nothing in the namespace sends mDNS"):
             # The kill switch still drops new outgoing veth traffic; the host announces
             machine.fail("ip netns exec wg ss -ulpn | grep ':5353 '")
+
+    with subtest("a NetworkManager connection limited to resolving doesn't announce"):
+        # As the README describes for connections that shouldn't announce
+        servernm.succeed(
+          "nmcli connection modify lan connection.mdns resolve",
+          "nmcli connection up lan")
+        servernm.wait_until_succeeds("resolvectl mdns eth1 | grep -E ': resolve$'", timeout=60)
+
+        # Forget earlier answers, then record what servernm sends while the
+        # client looks for the services
+        client.succeed("systemctl restart avahi-daemon.service")
+        client.wait_for_unit("avahi-daemon.service")
+        client.succeed(
+          f"(timeout 60 tcpdump -n -l -i eth1 udp port 5353 and src host {ip_of(servernm)}"
+          " > /tmp/servernm-mdns.txt 2>&1 &)",
+          "sleep 2")
+
+        # The other server is found, so the client is browsing
+        find_announcement("Web on server")
+        out = client.succeed("avahi-browse --resolve --parsable --terminate _testweb._tcp")
+        assert "servernm" not in out, out
+
+        client.wait_until_succeeds("! pgrep -x tcpdump", timeout=90)
+        sent = client.succeed("cat /tmp/servernm-mdns.txt")
+        assert "224.0.0.251.5353" not in sent, sent
   '';
 }

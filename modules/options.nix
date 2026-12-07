@@ -270,16 +270,17 @@ in {
         the host announces them instead, with its own address and the mapped
         port, using systemd-resolved.
 
-        Requires systemd-resolved. mDNS must also be enabled on the LAN link,
-        which depends on what manages it:
-        - NetworkManager: done by default (`connection.mdns = 2` for
-          connections that don't set it themselves).
-        - systemd-networkd: enable it on the LAN network yourself, e.g.
+        Requires systemd-resolved. The services are announced on every link
+        where mDNS is enabled, which depends on what manages the link:
+        - NetworkManager: every connection, unless it sets `connection.mdns`
+          itself. Set it to `resolve` on connections that shouldn't announce,
+          such as public Wi-Fi.
+        - systemd-networkd: no network, unless it enables mDNS, e.g.
           `systemd.network.networks.<lan>.networkConfig.MulticastDNS = true;`.
         - NixOS's default scripted networking, used when neither of the
-          above is enabled: nothing to do. Nothing configures mDNS on the
-          link, so it follows resolved's global mDNS setting, which this
-          option turns on.
+          above is enabled: every link. Nothing configures mDNS on the link,
+          so it follows resolved's global mDNS setting, which this option
+          sets to on.
 
         Don't also enable avahi on the same host: avahi and systemd-resolved
         would both answer mDNS queries, and their answers conflict.
