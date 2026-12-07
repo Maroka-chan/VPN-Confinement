@@ -266,12 +266,9 @@ in {
         DNS-SD services to announce over mDNS on behalf of the namespace,
         so clients on the LAN can discover them.
 
-        Services in the namespace can't announce themselves: mDNS is
-        link-local multicast and doesn't cross from the namespace's bridge
-        to the LAN, the kill switch drops new outgoing traffic on the veth,
-        and the namespace's own address isn't reachable from the LAN anyway.
-        Instead the host announces them with its own address and the mapped
-        port, using systemd-resolved, so nothing leaves the namespace.
+        Services in the namespace can't announce themselves on the LAN, so
+        the host announces them instead, with its own address and the mapped
+        port, using systemd-resolved.
 
         Requires systemd-resolved. mDNS must also be enabled on the LAN link,
         which depends on what manages it:
@@ -279,7 +276,13 @@ in {
           connections that don't set it themselves).
         - systemd-networkd: enable it on the LAN network yourself, e.g.
           `systemd.network.networks.<lan>.networkConfig.MulticastDNS = true;`.
-        - Scripted networking: nothing to do, links follow resolved's setting.
+        - NixOS's default scripted networking, used when neither of the
+          above is enabled: nothing to do. Nothing configures mDNS on the
+          link, so it follows resolved's global mDNS setting, which this
+          option turns on.
+
+        Don't also enable avahi on the same host: avahi and systemd-resolved
+        would both answer mDNS queries, and their answers conflict.
       '';
       example = [
         {

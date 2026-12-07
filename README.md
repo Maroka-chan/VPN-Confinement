@@ -73,12 +73,9 @@ vpnNamespaces.<name> = { # The name is limited to 7 characters
 
 ## Announce services on the LAN (mDNS / DNS-SD)
 
-Services in the namespace can't announce themselves: mDNS is link-local
-multicast and doesn't leave the namespace's bridge, the kill switch drops new
-outgoing traffic on the veth, and the namespace's address isn't reachable from
-the LAN anyway. With `dnssd`, the host announces them instead, with its own
-address and the mapped port, using systemd-resolved. Nothing leaves the
-namespace.
+Services in the namespace can't announce themselves on the LAN. With `dnssd`,
+the host announces them instead, with its own address and the mapped port,
+using systemd-resolved, which must be enabled.
 
 ```nix
 services.resolved.enable = true;
@@ -97,21 +94,27 @@ vpnNamespaces.wg = {
 };
 ```
 
+`port` must be the host side (`from`) of one of the namespace's `portMappings`,
+as that is where clients on the LAN connect. `%H` in `name` is replaced with
+the host name.
+
 This enables mDNS in systemd-resolved and opens UDP port 5353. mDNS must also
 be enabled on the LAN link, which depends on what manages it:
 
 - **NetworkManager:** done automatically, as the default for connections that
   don't set `connection.mdns` themselves.
-- **systemd-networkd:** turns mDNS off on its links unless configured, so enable
-  it on the LAN network yourself, as the module can't know which one that is:
+- **systemd-networkd:** enable it on your LAN network:
   ```nix
   systemd.network.networks."<lan network>".networkConfig.MulticastDNS = true;
   ```
-- **Scripted networking** (neither of the above): nothing to do.
+- **NixOS's default scripted networking**, used when neither of the above is
+  enabled: nothing to do. Nothing configures mDNS on the link, so it follows
+  resolved's global mDNS setting, which `dnssd` turns on.
 
 Check the announcement from another machine on the LAN with
-`avahi-browse --resolve --terminate _http._tcp`. Only one mDNS responder can
-run on a host, so don't enable avahi alongside this.
+`avahi-browse --resolve --terminate _http._tcp`. Don't also enable avahi on
+the host itself: avahi and systemd-resolved would both answer mDNS queries, and
+their answers conflict.
 
 ## Add systemd service to VPN network namespace
 
