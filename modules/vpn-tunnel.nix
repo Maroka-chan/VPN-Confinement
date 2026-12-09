@@ -103,7 +103,9 @@ in {
   };
 
   # Removes the peers, so stopping the tunnel service cuts connectivity
-  # while the namespace and its kill switch stay in place.
+  # while the namespace and its kill switch stay in place. Packets routed
+  # into the interface are dropped without peers, and the routes stay for
+  # the next start.
   down = pkgs.writeShellApplication {
     name = "${netnsName}-tunnel-down";
     runtimeInputs = with pkgs; [
@@ -111,11 +113,22 @@ in {
       wireguard-tools
     ];
     text = ''
-      # The namespace may already be gone when the setup service stopped
-      ip netns exec ${netnsName} wg show ${netnsName}0 peers 2>/dev/null |
-        while read -r peer; do
-          ip netns exec ${netnsName} wg set ${netnsName}0 peer "$peer" remove
-        done || true
+      # Nothing to remove when the namespace or interface is already gone
+      if ! peers="$(ip netns exec ${netnsName} wg show ${netnsName}0 peers 2>/dev/null)"; then
+        exit 0
+      fi
+
+      # Remove all peers in a single call. A failure fails the stop, instead
+      # of leaving peers behind unnoticed.
+      args=()
+      while read -r peer; do
+        if [[ -n $peer ]]; then
+          args+=( peer "$peer" remove )
+        fi
+      done <<< "$peers"
+      if [[ ''${#args[@]} -gt 0 ]]; then
+        ip netns exec ${netnsName} wg set ${netnsName}0 "''${args[@]}"
+      fi
     '';
   };
 }
