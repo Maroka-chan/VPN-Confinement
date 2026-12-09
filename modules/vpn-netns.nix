@@ -55,11 +55,18 @@
   # NixOS in services.resolved.extraConfig, where the last assignment wins.
   resolvedMulticastDNS = let
     fromSettings = config.services.resolved.settings.Resolve.MulticastDNS or null;
+    # NixOS 26.11 removed extraConfig, and reading a removed option throws
+    extraConfig = let
+      result = builtins.tryEval (config.services.resolved.extraConfig or "");
+    in
+      if result.success
+      then result.value
+      else "";
     assignment = "[[:space:]]*MulticastDNS[[:space:]]*=[[:space:]]*([^[:space:]#]*).*";
     fromExtraConfig =
       lib.findFirst (value: value != null) null
       (map (line: lib.mapNullable lib.head (builtins.match assignment line))
-        (lib.reverseList (lib.splitString "\n" (config.services.resolved.extraConfig or ""))));
+        (lib.reverseList (lib.splitString "\n" extraConfig)));
   in
     if fromSettings != null
     then fromSettings
