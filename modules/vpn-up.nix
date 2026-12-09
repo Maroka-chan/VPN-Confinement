@@ -29,10 +29,10 @@
   ipv6Only = list: optionals isIPv6Enabled (filter (x: !isValidIPv4 x) list);
 
   # The namespace's whole filter table, except the dns-fw rules, which
-  # depend on the DNS servers in the WireGuard config and are appended at
-  # runtime. Applying the table with iptables-restore replaces it in one
-  # transaction, so the kill switch is never missing, not even while the
-  # namespace is reconfigured.
+  # depend on the DNS servers in the WireGuard config, and the COMMIT ending
+  # the table. Both are appended at runtime. Applying the table with
+  # iptables-restore replaces it in one transaction, so the kill switch is
+  # never missing, not even while the namespace is reconfigured.
   netnsFilterTable = {
     ipv6,
     allowedEgress,
@@ -251,22 +251,25 @@ in
         for server in "$@"; do
           printf -- '-A dns-fw -p udp -d %s -j ACCEPT\n' "$server"
         done
-        printf -- '-A dns-fw -j DROP\nCOMMIT\n'
+        printf -- '-A dns-fw -j DROP\n'
       }
 
       # Create the namespace
       [[ -e /run/netns/${netnsName} ]] || ip netns add ${netnsName}
 
       # Apply the namespace firewall before any interface exists, so it is
-      # in place from the start
+      # in place from the start. COMMIT ends the table, which iptables-restore
+      # then applies in one step.
       {
         printf '%s' ${escapeShellArg netnsFilterTableV4}
         dns_fw_rules "''${DNS_SERVERS_V4[@]}"
+        echo COMMIT
       } | ip netns exec ${netnsName} iptables-restore
       ${optionalString isIPv6Enabled ''
         {
           printf '%s' ${escapeShellArg netnsFilterTableV6}
           dns_fw_rules "''${DNS_SERVERS_V6[@]}"
+          echo COMMIT
         } | ip netns exec ${netnsName} ip6tables-restore
       ''}
 
