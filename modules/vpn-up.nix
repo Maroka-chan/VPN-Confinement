@@ -224,11 +224,11 @@ in
           esac
         done
 
-        # Remove routes that are no longer configured. Routes added with
-        # `ip` have the protocol "boot", unlike the routes the kernel adds
-        # for the interfaces' subnets. This also removes routes added to the
-        # namespace by hand. The default route through the tunnel is set up
-        # separately.
+        # Remove the routes that aren't configured, also when they were added
+        # by hand. Only routes added with `ip` (protocol "boot") are removed;
+        # the routes the kernel adds for the interfaces' subnets are left
+        # alone. The default route through the tunnel was added with `ip`
+        # too, but isn't a route through the bridge, so it's kept.
         while read -r dst _; do
           [[ $dst == default || -n ''${wanted[$dst]-} ]] \
             || "''${ip_cmd[@]}" route del "$dst" proto boot
