@@ -5,19 +5,25 @@
 }: let
   # Whether a host announcing a service warns that resolved's MulticastDNS
   # keeps it from being announced. Only evaluates the host, without a VM.
-  warnsAboutMulticastDNS = resolvedExtraConfig: let
+  # null leaves MulticastDNS unset.
+  warnsAboutMulticastDNS = multicastDNS: let
     host = import "${config.hostPkgs.path}/nixos/lib/eval-config.nix" {
       inherit (config.hostPkgs.stdenv.hostPlatform) system;
       modules = [
         ../modules/vpn-netns.nix
         {
           boot.loader.grub.enable = false;
-          fileSystems."/".device = "/dev/null";
+          fileSystems."/" = {
+            device = "/dev/null";
+            fsType = "ext4";
+          };
           system.stateVersion = "24.05";
 
           services.resolved = {
             enable = true;
-            extraConfig = resolvedExtraConfig;
+            settings.Resolve = lib.optionalAttrs (multicastDNS != null) {
+              MulticastDNS = multicastDNS;
+            };
           };
 
           vpnNamespaces.wg = {
@@ -142,16 +148,18 @@ in {
   };
 
   # resolved's MulticastDNS is checked when the configuration is evaluated
-  testScript = assert lib.assertMsg (!warnsAboutMulticastDNS "")
+  testScript = assert lib.assertMsg (!warnsAboutMulticastDNS null)
   "warned about MulticastDNS, but it isn't set";
-  assert lib.assertMsg (warnsAboutMulticastDNS "MulticastDNS=no")
+  assert lib.assertMsg (warnsAboutMulticastDNS "no")
   "didn't warn about MulticastDNS=no";
-  assert lib.assertMsg (warnsAboutMulticastDNS "MulticastDNS=resolve")
+  assert lib.assertMsg (warnsAboutMulticastDNS "resolve")
   "didn't warn about MulticastDNS=resolve";
-  assert lib.assertMsg (!warnsAboutMulticastDNS "MulticastDNS=yes")
+  assert lib.assertMsg (warnsAboutMulticastDNS false)
+  "didn't warn about MulticastDNS=false";
+  assert lib.assertMsg (!warnsAboutMulticastDNS "yes")
   "warned about MulticastDNS=yes";
-  assert lib.assertMsg (!warnsAboutMulticastDNS "MulticastDNS=no\nMulticastDNS=yes")
-  "warned about MulticastDNS, but the last assignment turns it on"; ''
+  assert lib.assertMsg (!warnsAboutMulticastDNS true)
+  "warned about MulticastDNS=true"; ''
     def ip_of(machine):
         return machine.succeed("ip -4 -o addr show eth1 | awk '{print $4}' | cut -d/ -f1").strip()
 
