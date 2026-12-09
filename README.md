@@ -193,12 +193,8 @@ Check the tunnel with `systemctl status <name>-tunnel` and `sudo ip netns exec <
 
 ## Changing the configuration
 
-When a namespace's options change, `nixos-rebuild switch` reloads `<name>.service` instead of restarting it. The existing namespace is reconfigured in place, and confined services keep running in it. The firewall is replaced in a single step, so the kill switch stays in place throughout.
+When a namespace's options change, `nixos-rebuild switch` reloads `<name>.service` instead of restarting it. The existing namespace is reconfigured in place, and confined services keep running in it. The firewall is replaced in a single step, so the kill switch stays in place throughout. Only changing `namespaceAddress` or `namespaceAddressIPv6` also restarts the confined services, as a service bound to the old address would stop working.
 
-After editing the WireGuard config file, apply its `Address` and `DNS` settings with `systemctl reload <name>`, and its peers with `systemctl restart <name>-tunnel`.
-
-Changing `namespaceAddress` or `namespaceAddressIPv6` also restarts the confined services, as a service bound to the old address would stop working.
-
-A changed WireGuard `Address` breaks connections using the old address. Restart the affected confined services yourself.
+`nixos-rebuild switch` doesn't apply changes to the WireGuard config file. After editing it, apply its `Address` and `DNS` settings with `systemctl reload <name>`, and its peers with `systemctl restart <name>-tunnel`. A changed `Address` breaks connections using the old address, so restart the affected confined services yourself.
 
 Stopping or restarting `<name>.service` removes the namespace, which also stops the confined services.
