@@ -159,10 +159,13 @@ in
         fi
       done
 
-      # Makes the global addresses of a device exactly the given ones.
-      # Addresses that stay are left alone, so connections using them
-      # aren't interrupted.
-      #   sync_addrs [-n <netns>] <device> <address/prefix>...
+      # Makes a network interface's addresses match the addresses passed as
+      # arguments: removes the ones that aren't passed and adds the missing
+      # ones. Addresses in both are left alone, so connections using them
+      # keep working. Link-local addresses, which the kernel adds by itself,
+      # are ignored. -n runs the commands in a namespace, for an interface
+      # inside it.
+      #   sync_addrs [-n <netns>] <interface> <address[/prefix]>...
       sync_addrs() {
         local ip_cmd=( ip ) dev addr current
         if [[ $1 == -n ]]; then ip_cmd+=( -n "$2" ); shift 2; fi
