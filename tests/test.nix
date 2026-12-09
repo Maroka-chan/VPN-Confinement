@@ -540,6 +540,12 @@
         machine_hostname_endpoint.fail(
           "ip netns exec wg ping -c 1 -W 2 1.1.1.1")
 
+    with subtest("stopping the tunnel before it's configured succeeds"):
+        machine_hostname_endpoint.succeed("systemctl stop wg-tunnel.service")
+        machine_hostname_endpoint.succeed(
+          '[ "$(systemctl show -p Result --value wg-tunnel.service)" = success ]')
+        machine_hostname_endpoint.succeed("systemctl start wg-tunnel.service")
+
     with subtest("the tunnel is configured once the endpoint resolves"):
         # /etc/hosts is a read-only store symlink, replace it with a copy
         machine_hostname_endpoint.succeed(
