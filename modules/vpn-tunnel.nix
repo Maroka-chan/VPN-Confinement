@@ -17,11 +17,11 @@ in {
       ${parseWgConfig def.wireguardConfigFile}
 
       # Prints the config with each Endpoint hostname replaced by its first
-      # address, resolved on the host like wg-quick does. wg would resolve it
-      # in the namespace instead, which orders the addresses by the
-      # namespace's routes. Those send everything into the tunnel, so an IPv6
-      # address can come first even when the host, which sends the encrypted
-      # traffic, has no route to it.
+      # address, resolved on the host like wg-quick does. The host sends the
+      # encrypted traffic, so the address must be one the host can reach.
+      # `wg setconf` orders a hostname's addresses by the routes of the
+      # namespace it runs in, and the VPN namespace routes IPv6 into the
+      # tunnel, so there it can pick IPv6 even when the host can't reach it.
       resolve_endpoints() {
         local line stripped key value host port addresses address
         shopt -s nocasematch extglob
