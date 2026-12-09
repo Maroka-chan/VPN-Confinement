@@ -306,6 +306,11 @@
             vpn.allowedTCPPorts = lib.mkForce [60731];
           };
         };
+
+        # The same machine with only the namespace's address changed
+        specialisation.newAddress.configuration = {
+          vpnNamespaces.wg.namespaceAddress = "192.168.15.10";
+        };
       }
     ];
 
@@ -766,6 +771,21 @@
             nat = machine_reload.succeed(f"{fw} -t nat -S")
             assert nat.count("-A PREROUTING -j wg-prerouting") == 1, nat
             assert nat.count("-A POSTROUTING -j wg-postrouting") == 1, nat
+
+    with subtest("changing the namespace's address restarts confined services"):
+        state = confined_state()
+        machine_reload.succeed(
+          "${nodes.machine_reload.system.build.toplevel}/specialisation/newAddress"
+          "/bin/switch-to-configuration test")
+        machine_reload.wait_for_unit("confined.service")
+        new_state = confined_state()
+        assert new_state[0] != state[0], "the confined service wasn't restarted"
+        # The namespace was reloaded, not recreated, and has the new address
+        assert new_state[1] == state[1], "the namespace was recreated"
+        addresses = machine_reload.succeed("ip -n wg -o address show dev veth-wg")
+        assert "192.168.15.10/24" in addresses and "192.168.15.1/" not in addresses, addresses
+        prerouting = machine_reload.succeed("iptables -t nat -S wg-prerouting")
+        assert "--to-destination 192.168.15.10:9091" in prerouting, prerouting
 
     with subtest("stopping the namespace stops confined services and removes it"):
         machine_reload.succeed("systemctl stop wg.service")
