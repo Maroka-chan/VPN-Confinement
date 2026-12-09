@@ -10,6 +10,7 @@
     mkIf
     mkMerge
     optional
+    optionals
     concatMap
     attrValues
     getAttrFromPath
@@ -34,6 +35,10 @@
   # That also hides resolved's socket, so lookups can't go around the VPN.
   resolvedDir = "/run/systemd/resolve";
   resolvedEnabled = config.services.resolved.enable or false;
+
+  # The system's configuration. Inside each service's settings below,
+  # `config` is the service's own configuration instead.
+  systemConfig = config;
 
   # Renamed options of each systemd service, as paths within the service
   renamedOptions = [
@@ -107,10 +112,20 @@ in {
 
             (let
               vpn = config.vpnConfinement.vpnNamespace;
+              namespace = systemConfig.vpnNamespaces.${vpn} or null;
             in
               mkIf config.vpnConfinement.enable {
                 bindsTo = ["${vpn}.service"];
                 after = ["${vpn}.service"];
+
+                # A configuration change reloads the namespace, so confined
+                # services keep running. A service bound to the namespace's
+                # old address would stop working though, so restart them when
+                # it changes.
+                restartTriggers = optionals (namespace != null) [
+                  namespace.namespaceAddress
+                  namespace.namespaceAddressIPv6
+                ];
 
                 serviceConfig = {
                   NetworkNamespacePath = "/run/netns/${vpn}";

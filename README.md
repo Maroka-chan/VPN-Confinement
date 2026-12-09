@@ -197,9 +197,8 @@ When a namespace's options change, `nixos-rebuild switch` reloads `<name>.servic
 
 After editing the WireGuard config file, apply its `Address` and `DNS` settings with `systemctl reload <name>`, and its peers with `systemctl restart <name>-tunnel`.
 
-A few changes still need the confined services to be restarted:
+Changing `namespaceAddress` or `namespaceAddressIPv6` also restarts the confined services, as a service bound to the old address would stop working.
 
-- A changed `namespaceAddress`, if a service is bound to the old address.
-- A changed WireGuard `Address`, for connections using the old address.
+A changed WireGuard `Address` breaks connections using the old address. Restart the affected confined services yourself.
 
 Stopping or restarting `<name>.service` removes the namespace, which also stops the confined services.
