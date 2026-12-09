@@ -12,9 +12,12 @@ in {
   nodes = {
     # The VPN provider: a WireGuard server with a web server and a DNS
     # server behind it. Also acts as a machine on the LAN.
+    #
+    # The DNS server also answers on 10.100.0.53, which isn't in the
+    # WireGuard config, so confined services must not be able to use it.
     vpnserver = {pkgs, ...}: {
       networking.wireguard.interfaces.wg0 = {
-        ips = ["10.100.0.1/24"];
+        ips = ["10.100.0.1/24" "10.100.0.53/32"];
         listenPort = 51820;
         privateKey = serverKey;
         peers = [
@@ -26,7 +29,7 @@ in {
       };
       networking.firewall = {
         allowedUDPPorts = [51820];
-        interfaces.wg0.allowedTCPPorts = [8080];
+        interfaces.wg0.allowedTCPPorts = [8080 53];
         interfaces.wg0.allowedUDPPorts = [53];
       };
 
@@ -42,7 +45,7 @@ in {
         enable = true;
         resolveLocalQueries = false;
         settings = {
-          listen-address = "10.100.0.1";
+          listen-address = ["10.100.0.1" "10.100.0.53"];
           bind-dynamic = true;
           no-resolv = true;
           address = "/test.vpn/10.100.0.1";
@@ -94,7 +97,7 @@ in {
         '';
       };
 
-      environment.systemPackages = [pkgs.curl pkgs.wireguard-tools pkgs.iptables];
+      environment.systemPackages = [pkgs.curl pkgs.dig pkgs.wireguard-tools pkgs.iptables];
     };
   };
 
@@ -120,6 +123,14 @@ in {
     with subtest("a confined service resolves names through the VPN's DNS"):
         out = host.succeed(f"{as_confined} getent hosts test.vpn")
         assert "10.100.0.1" in out, out
+
+    with subtest("a confined service only reaches the configured DNS server, over UDP and TCP"):
+        for proto in ["+notcp", "+tcp"]:
+            out = host.succeed(f"{as_confined} dig {proto} +short +time=3 +tries=1 @10.100.0.1 test.vpn")
+            assert out.strip() == "10.100.0.1", out
+        # The same DNS server, on an address that isn't in the WireGuard config
+        for proto in ["+notcp", "+tcp"]:
+            host.fail(f"{as_confined} dig {proto} +short +time=3 +tries=1 @10.100.0.53 test.vpn")
 
     with subtest("the VPN reaches an allowed port of the confined service"):
         vpnserver.succeed("curl -sf --max-time 5 http://10.100.0.2:7000 | grep 'hello from the namespace'")

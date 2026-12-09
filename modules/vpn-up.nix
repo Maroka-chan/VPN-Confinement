@@ -60,8 +60,10 @@
         #   sudo ip netns exec <name> iptables -L dns-leak -v -n
         "-A OUTPUT -o ${veth} -p tcp -m tcp --dport 53 -j dns-leak"
         "-A OUTPUT -o ${veth} -p udp -m udp --dport 53 -j dns-leak"
-        # Only allow DNS to the configured servers
+        # Only allow DNS to the configured servers. DNS uses TCP too, for
+        # answers too large for UDP.
         "-A OUTPUT -p udp -m udp --dport 53 -j dns-fw"
+        "-A OUTPUT -p tcp -m tcp --dport 53 -j dns-fw"
       ]
       # Destinations reachable outside the tunnel (allowedEgress), exempt
       # from the kill switch below
@@ -245,11 +247,13 @@ in
             ipproto "$2" dport 53 lookup 51820 priority 100
       }
 
-      # Prints a dns-fw rule accepting each DNS server, then the final drop
+      # Prints a dns-fw rule accepting each DNS server, then the final drop.
+      # Only DNS traffic enters dns-fw, over UDP or TCP, so the rules match
+      # the server alone.
       dns_fw_rules() {
         local server
         for server in "$@"; do
-          printf -- '-A dns-fw -p udp -d %s -j ACCEPT\n' "$server"
+          printf -- '-A dns-fw -d %s -j ACCEPT\n' "$server"
         done
         printf -- '-A dns-fw -j DROP\n'
       }
