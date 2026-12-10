@@ -11,6 +11,13 @@ in {
   options.programs.vpntunnel.enable = lib.mkEnableOption "vpntunnel";
 
   config = lib.mkIf config.programs.vpntunnel.enable {
+    # vpntunnel hides systemd-resolved's directory from the commands it runs.
+    # It can only do that when the directory exists, so create it even
+    # without resolved: a command started before resolved is enabled would
+    # see it otherwise. The ":" prefixes leave an existing directory alone,
+    # as resolved owns it while it runs.
+    systemd.tmpfiles.rules = ["d /run/systemd/resolve :0755 :root :root -"];
+
     systemd.services.vpntunnel-wrapper = let
       wrapperDir = config.security.wrapperDir;
     in {

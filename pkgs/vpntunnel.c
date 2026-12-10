@@ -78,11 +78,15 @@ static void mask_path_if_exists(const char *path) {
 // ones. A mount stays on the replaced file, so a long-running command would
 // see resolved's new file. Hiding the whole directory also hides resolved's
 // socket and anything else it adds there.
+//
+// The directory is hidden whether resolved runs or not, so it stays hidden
+// when resolved is started after the command. The NixOS module creates the
+// directory for that, as vpntunnel can't create it itself.
 static void hide_resolved(const char *ns) {
     struct stat st;
 
     if (stat(RESOLVED_DIR, &st) != 0 || !S_ISDIR(st.st_mode)) {
-        return;  // No systemd-resolved
+        return;  // Nothing to hide, and nothing to mount over
     }
 
     if (mount("tmpfs", RESOLVED_DIR, "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC,
