@@ -1,7 +1,7 @@
 {lib}: let
-  inherit (lib) splitString toInt count concatStrings sublist;
-  inherit (builtins) length elemAt all match tryEval;
-in rec {
+  inherit (lib) deepSeq splitString toInt;
+  inherit (builtins) length elemAt all tryEval;
+in {
   isValidIPv4 = ip: let
     maskSplit = splitString "/" ip;
     maskSplitLen = length maskSplit;
@@ -45,81 +45,7 @@ in rec {
     )
     octets;
 
-  isValidIPv6 = ip: let
-    maskSplit = splitString "/" ip;
-    maskSplitLen = length maskSplit;
-    ipaddr = elemAt maskSplit 0;
-    maskstr =
-      if maskSplitLen > 1
-      then elemAt maskSplit 1
-      else null;
-    segments = splitString ":" ipaddr;
-    emptySegments = count (segmentstr: segmentstr == "") segments;
-    segmentLength = length segments;
-  in
-    # Validate mask if present
-    maskSplitLen
-    <= 2
-    && (
-      maskstr
-      == null
-      || (
-        let
-          mask = tryEval (toInt maskstr);
-        in
-          mask.success
-          && mask.value >= 1
-          && mask.value <= 128
-      )
-    )
-    # Ensure zero compression (::) only appears once
-    && (
-      emptySegments
-      <= 2
-      || (
-        emptySegments == 3 && segmentLength == 3
-      )
-    )
-    # Ensure IP does not have single trailing colons. Example: ":1:"
-    && !hasSingularTrailingColon segments
-    # Ensure correct amount of segments with and without zero compression
-    && (
-      segmentLength
-      == 8
-      || (
-        segmentLength
-        <= 7
-        && emptySegments > 0
-      )
-      || (
-        segmentLength
-        == 9
-        && hasTrailingZeroCompression segments
-      )
-    )
-    # Ensure all segments have valid hexademical numbers
-    && all
-    (segmentstr: (match "[0-9A-Fa-f]{0,4}" segmentstr) != null)
-    segments;
-
-  hasTrailingZeroCompression = segments: let
-    segmentLength = length segments;
-  in
-    concatStrings (sublist 0 2 segments)
-    == ""
-    || (
-      concatStrings
-      (sublist (segmentLength - 2) 2 segments)
-    )
-    == "";
-
-  hasSingularTrailingColon = segments: let
-    segmentLength = length segments;
-  in
-    ((elemAt segments 0) == "" && (elemAt segments 1) != "")
-    || (
-      (elemAt segments (segmentLength - 1))
-      == ""
-      && (elemAt segments (segmentLength - 2)) != ""
-    );
+  # nixpkgs' parser throws on anything that isn't an IPv6 address with an
+  # optional prefix length of 1 to 128
+  isValidIPv6 = ip: (tryEval (deepSeq (lib.network.ipv6.fromString ip) true)).success;
 }
