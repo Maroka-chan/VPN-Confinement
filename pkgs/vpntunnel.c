@@ -27,9 +27,9 @@
 
 #define NETNS_DIR "/var/run/netns"
 #define NETNS_CONF_DIR "/etc/netns"
-#define NETNS_MAX_FILENAME 14  // "nsswitch.conf"
+#define NETNS_MAX_FILENAME 12  // "resolv.conf"
 
-// "/etc/netns" + "/" + name + "/" + "nsswitch.conf" + '\0'
+// "/etc/netns" + "/" + name + "/" + "resolv.conf" + '\0'
 #define NETNS_PATH_MAX (sizeof(NETNS_CONF_DIR) + 1 + IFNAMSIZ + NETNS_MAX_FILENAME + 1)
 
 static int do_mount(const char *src, const char *dst, const char *type, unsigned long flags) {
@@ -255,23 +255,13 @@ int main(int argc, char *argv[]) {
     mask_path_if_exists("/var/run/nslcd");
     mask_path_if_exists("/var/run/sssd");
 
-    // Bind-mount netns-specific files (same as ip netns exec does).
-    // More strict because we exit the program if any of the files are not
-    // present, as we require them for configuring DNS and preventing leaks.
+    // Bind-mount the namespace's resolv.conf (as ip netns exec does). More
+    // strict because we exit the program if it isn't present, as we require
+    // it for configuring DNS and preventing leaks.
     char buf[NETNS_PATH_MAX];
 
     snprintf(buf, sizeof(buf), "/etc/netns/%s/resolv.conf", ns);
     if (do_mount(buf, "/etc/resolv.conf", NULL, MS_BIND) != 0) {
-        return 1;
-    }
-
-    snprintf(buf, sizeof(buf), "/etc/netns/%s/nsswitch.conf", ns);
-    if (do_mount(buf, "/etc/nsswitch.conf", NULL, MS_BIND) != 0) {
-        return 1;
-    }
-
-    snprintf(buf, sizeof(buf), "/etc/netns/%s/hosts", ns);
-    if (do_mount(buf, "/etc/hosts", NULL, MS_BIND) != 0) {
         return 1;
     }
 
