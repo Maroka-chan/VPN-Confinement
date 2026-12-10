@@ -182,11 +182,14 @@ See all options and their descriptions in the [module file](modules/options.nix)
 `vpntunnel` runs a program in a VPN network namespace, with the same DNS leak protection as confined systemd services. Unlike `ip netns exec`, it hides the host's DNS services from the program, and normal users can run it without root.
 
 ```nix
+# configuration.nix
+
+vpnNamespaces.<name> = { ... };
 programs.vpntunnel.enable = true;
 ```
 
 ```bash
-vpntunnel <network namespace name> <command> [args...]
+vpntunnel <name> <command> [args...]
 
 # Example
 vpntunnel wg firefox
