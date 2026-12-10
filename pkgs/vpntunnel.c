@@ -81,12 +81,17 @@ static void mask_path_if_exists(const char *path) {
 //
 // The directory is hidden whether resolved runs or not, so it stays hidden
 // when resolved is started after the command. The NixOS module creates the
-// directory for that, as vpntunnel can't create it itself.
+// directory for that, as vpntunnel can't create it itself. Without it,
+// vpntunnel refuses to run rather than leave resolved visible.
 static void hide_resolved(const char *ns) {
     struct stat st;
 
     if (stat(RESOLVED_DIR, &st) != 0 || !S_ISDIR(st.st_mode)) {
-        return;  // Nothing to hide, and nothing to mount over
+        fprintf(stderr,
+                "Error: %s doesn't exist, so it can't be hidden from the command.\n"
+                "Create it as root, e.g. with: mkdir -p %s\n",
+                RESOLVED_DIR, RESOLVED_DIR);
+        exit(1);
     }
 
     if (mount("tmpfs", RESOLVED_DIR, "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC,

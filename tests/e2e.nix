@@ -166,6 +166,14 @@ in {
         host.wait_until_succeeds("test -x /run/wrappers/bin/vpntunnel", timeout=30)
         host.succeed(as_alice.format("curl -sf --max-time 5 http://10.100.0.1:8080") + " | grep 'hello via vpn'")
 
+    with subtest("vpntunnel refuses to run without resolved's directory to hide"):
+        host.succeed("rmdir /run/systemd/resolve")
+        out = host.fail(as_alice.format("true") + " 2>&1")
+        assert "can't be hidden" in out, out
+        # The module creates it again
+        host.succeed("systemd-tmpfiles --create")
+        host.succeed(as_alice.format("true"))
+
     def still_works():
         host.wait_until_succeeds(f"{as_confined} curl -sf --max-time 5 http://10.100.0.1:8080 | grep 'hello via vpn'", timeout=60)
         out = host.succeed(f"{as_confined} getent hosts test.vpn")
