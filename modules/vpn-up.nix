@@ -3,7 +3,7 @@
   lib,
   isIPv6Enabled,
 }: netnsName: def: let
-  inherit (lib) concatLines escapeShellArg escapeShellArgs filter optionals optionalString unique;
+  inherit (lib) concatLines deepSeq elem escapeShellArg escapeShellArgs filter network optionals optionalString removeSuffix unique;
 
   inherit
     (import ./firewall-utils.nix {inherit lib;})
@@ -21,7 +21,27 @@
   veth = "veth-${netnsName}";
   vethHost = "veth-${netnsName}-br";
 
-  routeDestinations = unique (def.allowedEgress ++ def.allowedIngress);
+  # A single address in one spelling, so it can be compared. IPv4 addresses
+  # lose a /32, and IPv6 addresses with a prefix length of 128 are written
+  # out in full and in lowercase. Anything else is returned as is.
+  normalizeHost = x:
+    if isValidIPv4 x
+    then removeSuffix "/32" x
+    else let
+      parsed = builtins.tryEval (deepSeq (network.ipv6.fromString x) (network.ipv6.fromString x));
+    in
+      if parsed.success && parsed.value.prefixLength == 128
+      then parsed.value.address
+      else x;
+  bridgeAddresses = map normalizeHost [def.bridgeAddress def.bridgeAddressIPv6];
+
+  # The bridge addresses are on the veth's subnet, so they don't need a
+  # route. A route to a bridge address through itself makes the kernel
+  # reject every IPv6 route through the bridge added after it.
+  routeDestinations =
+    filter
+    (x: !elem (normalizeHost x) bridgeAddresses)
+    (unique (def.allowedEgress ++ def.allowedIngress));
   # Routing table the setup script uses to compare routes. It is empty
   # outside the script.
   scratchTable = "51821";
