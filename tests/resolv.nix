@@ -53,10 +53,22 @@ in {
     };
   };
 
-  # Boots without resolved, and enables it while a command runs with
-  # vpntunnel
-  nodes.noresolved = {
+  # Boots without resolved, and enables it while confined services and a
+  # command run with vpntunnel are running
+  nodes.noresolved = {pkgs, ...}: {
     imports = [common];
+
+    # A confined service that switching configurations never restarts
+    systemd.services.kept = {
+      wantedBy = ["multi-user.target"];
+      restartIfChanged = false;
+      vpnConfinement = {
+        enable = true;
+        vpnNamespace = "wg";
+      };
+      serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
+    };
+
     specialisation.withResolved.configuration.services.resolved.enable = true;
   };
 
@@ -131,25 +143,40 @@ in {
         machine.succeed("systemd-tmpfiles --create")
         assert machine.succeed("stat -c %U /run/systemd/resolve").strip() == owner, owner
 
+    def pid_of(service):
+        return noresolved.succeed(f"systemctl show -p MainPID --value {service}.service").strip()
+
     noresolved.wait_for_unit("confined.service")
+    noresolved.wait_for_unit("kept.service")
 
     with subtest("without resolved, its directory exists for vpntunnel to hide"):
         noresolved.fail("systemctl is-active systemd-resolved.service")
         noresolved.succeed("test -d /run/systemd/resolve")
 
-    with subtest("a command run with vpntunnel keeps the VPN's DNS when resolved starts later"):
+    with subtest("without resolved, confined services and vpntunnel use the VPN's DNS"):
         noresolved.wait_until_succeeds("test -x /run/wrappers/bin/vpntunnel", timeout=60)
         noresolved.succeed("su alice -c '/run/wrappers/bin/vpntunnel wg sleep infinity' >/dev/null 2>&1 &")
-        later_pid = noresolved.wait_until_succeeds("pgrep -u alice -x sleep").strip()
+        pids = {service: pid_of(service) for service in ["confined", "kept"]}
+        pids["vpntunnel"] = noresolved.wait_until_succeeds("pgrep -u alice -x sleep").strip()
 
+        for name, pid in pids.items():
+            resolv = noresolved.succeed(f"nsenter -t {pid} -m cat /etc/resolv.conf")
+            assert "nameserver 1.1.1.1" in resolv, f"{name}: {resolv}"
+
+    with subtest("they keep the VPN's DNS when resolved starts later"):
         noresolved.succeed(
           "${nodes.noresolved.system.build.toplevel}/specialisation/withResolved"
           "/bin/switch-to-configuration test")
         noresolved.wait_for_unit("systemd-resolved.service")
         noresolved.wait_until_succeeds("test -S /run/systemd/resolve/io.systemd.Resolve")
 
-        resolv = noresolved.succeed(f"nsenter -t {later_pid} -m cat /etc/resolv.conf")
-        assert "nameserver 1.1.1.1" in resolv and "127.0.0.53" not in resolv, resolv
-        noresolved.fail(f"nsenter -t {later_pid} -m test -S /run/systemd/resolve/io.systemd.Resolve")
+        # Enabling resolved doesn't change the confined services' units
+        for service in ["confined", "kept"]:
+            assert pid_of(service) == pids[service], f"{service} was restarted"
+
+        for name, pid in pids.items():
+            resolv = noresolved.succeed(f"nsenter -t {pid} -m cat /etc/resolv.conf")
+            assert "nameserver 1.1.1.1" in resolv and "127.0.0.53" not in resolv, f"{name}: {resolv}"
+            noresolved.fail(f"nsenter -t {pid} -m test -S /run/systemd/resolve/io.systemd.Resolve")
   '';
 }
