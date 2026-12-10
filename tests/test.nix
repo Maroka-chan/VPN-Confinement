@@ -49,6 +49,9 @@
           # other resolutions, but also allow for routing back to the host.
           "192.168.15.5"
           "fd93:9701:1d00::1"
+          # The same addresses, written differently
+          "192.168.15.5/32"
+          "FD93:9701:1d00:0::1/128"
         ];
         # Test unconventional name for config file
         wireguardConfigFile = "/etc/wireguard/wireguardconfiguration.txt";
