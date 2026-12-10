@@ -68,6 +68,56 @@ static void mask_path_if_exists(const char *path) {
     // Path doesn't exist - OK to ignore because of MS_PRIVATE
 }
 
+#define RESOLVED_DIR "/run/systemd/resolve"
+
+// Hides systemd-resolved's directory behind an empty tmpfs that holds the
+// namespace's resolv.conf under both names /etc/resolv.conf can point to.
+//
+// Masking single files in the directory isn't enough: resolved replaces
+// its resolv.conf files by writing new ones and renaming them over the old
+// ones. A mount stays on the replaced file, so a long-running command would
+// see resolved's new file. Hiding the whole directory also hides resolved's
+// socket and anything else it adds there.
+static void hide_resolved(const char *ns) {
+    struct stat st;
+
+    if (stat(RESOLVED_DIR, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        return;  // No systemd-resolved
+    }
+
+    if (mount("tmpfs", RESOLVED_DIR, "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC,
+              "size=16k,mode=0755") != 0) {
+        fprintf(stderr, "Failed to hide %s: %s\n", RESOLVED_DIR, strerror(errno));
+        exit(1);
+    }
+
+    char src[NETNS_PATH_MAX];
+    snprintf(src, sizeof(src), "%s/%s/resolv.conf", NETNS_CONF_DIR, ns);
+
+    const char *names[] = {"stub-resolv.conf", "resolv.conf"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        char dst[sizeof(RESOLVED_DIR) + 1 + sizeof("stub-resolv.conf")];
+        snprintf(dst, sizeof(dst), "%s/%s", RESOLVED_DIR, names[i]);
+
+        // The mount point must exist
+        int fd = open(dst, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+        if (fd < 0) {
+            fprintf(stderr, "Failed to create %s: %s\n", dst, strerror(errno));
+            exit(1);
+        }
+        close(fd);
+
+        if (do_mount(src, dst, NULL, MS_BIND) != 0) {
+            exit(1);
+        }
+    }
+
+    if (mount(NULL, RESOLVED_DIR, NULL, MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) != 0) {
+        fprintf(stderr, "Failed to remount %s read-only: %s\n", RESOLVED_DIR, strerror(errno));
+        exit(1);
+    }
+}
+
 static void drop_privileges(void) {
     // Drop all capabilities before exec, preserving only ambient capabilities.
     //
@@ -193,10 +243,7 @@ int main(int argc, char *argv[]) {
     // or removes mounts after we enter the namespace.
     mask_path_if_exists("/run/nscd");
     mask_path_if_exists("/run/resolvconf");
-    mask_path_if_exists("/run/systemd/resolve/io.systemd.Resolve");
-    mask_path_if_exists("/run/systemd/resolve/stub-resolv.conf");
-    mask_path_if_exists("/run/systemd/resolve/resolv.conf");
-    mask_path_if_exists("/run/systemd/resolve/netif");
+    hide_resolved(ns);
     // mDNS can leak local network queries
     mask_path_if_exists("/run/avahi-daemon");
     mask_path_if_exists("/var/run/avahi-daemon");

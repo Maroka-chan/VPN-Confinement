@@ -42,6 +42,10 @@
       };
       serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
     };
+
+    # Commands run with vpntunnel must keep using the VPN's DNS too
+    programs.vpntunnel.enable = true;
+    users.users.alice.isNormalUser = true;
   };
 
   testScript = ''
@@ -58,6 +62,20 @@
         assert "nameserver 1.1.1.1" in resolv, resolv
         assert "127.0.0.53" not in resolv, resolv
 
+    with subtest("a command run with vpntunnel uses the VPN's DNS"):
+        # A long-running command, like a shell, started before resolved
+        # rewrites its files below
+        machine.wait_until_succeeds("test -x /run/wrappers/bin/vpntunnel", timeout=60)
+        machine.succeed("su alice -c '/run/wrappers/bin/vpntunnel wg sleep infinity' >/dev/null 2>&1 &")
+        tunnel_pid = machine.wait_until_succeeds("pgrep -u alice -x sleep").strip()
+
+        def tunnel_resolv_conf():
+            return machine.succeed(f"nsenter -t {tunnel_pid} -m cat /etc/resolv.conf")
+
+        resolv = tunnel_resolv_conf()
+        assert "nameserver 1.1.1.1" in resolv, resolv
+        assert "127.0.0.53" not in resolv, resolv
+
     with subtest("it still does after resolved rewrites its stub resolv.conf"):
         # Changing DNS settings makes resolved replace stub-resolv.conf
         machine.succeed("resolvectl domain eth1 example.test")
@@ -69,9 +87,17 @@
         assert "nameserver 1.1.1.1" in resolv, resolv
         assert "127.0.0.53" not in resolv, resolv
 
+    with subtest("so does the command run with vpntunnel"):
+        resolv = tunnel_resolv_conf()
+        assert "nameserver 1.1.1.1" in resolv, resolv
+        assert "127.0.0.53" not in resolv, resolv
+
     with subtest("resolved's socket isn't reachable from confined services"):
         pid = machine.succeed("systemctl show -p MainPID --value confined.service").strip()
         machine.fail(f"nsenter -t {pid} -m test -e /run/systemd/resolve/io.systemd.Resolve")
+
+    with subtest("nor from the command run with vpntunnel, after resolved restarted"):
+        machine.fail(f"nsenter -t {tunnel_pid} -m test -S /run/systemd/resolve/io.systemd.Resolve")
 
     with subtest("name lookups in confined services can't go through resolved"):
         pid = machine.succeed("systemctl show -p MainPID --value confined.service").strip()
