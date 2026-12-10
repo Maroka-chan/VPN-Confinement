@@ -98,6 +98,10 @@ in {
       };
 
       environment.systemPackages = [pkgs.curl pkgs.dig pkgs.wireguard-tools pkgs.iptables];
+
+      # vpntunnel, for running commands in the namespace as a normal user
+      programs.vpntunnel.enable = true;
+      users.users.alice.isNormalUser = true;
     };
   };
 
@@ -140,6 +144,35 @@ in {
 
     with subtest("the confined service can't reach the LAN outside the tunnel"):
         host.fail(f"{as_confined} curl -sf --max-time 3 http://${serverIP}:8080")
+
+    with subtest("a normal user runs commands through the VPN with vpntunnel"):
+        # Installed by a oneshot service at boot
+        host.wait_until_succeeds("test -x /run/wrappers/bin/vpntunnel", timeout=60)
+        as_alice = "su alice -c '/run/wrappers/bin/vpntunnel wg {}'"
+        host.succeed(as_alice.format("curl -sf --max-time 5 http://10.100.0.1:8080") + " | grep 'hello via vpn'")
+        out = host.succeed(as_alice.format("getent hosts test.vpn"))
+        assert "10.100.0.1" in out, out
+        # Unprivileged ping, allowed by the namespace's ping_group_range
+        host.succeed(as_alice.format("ping -c 1 -W 3 10.100.0.1"))
+        # The command runs without vpntunnel's capabilities
+        caps = host.succeed(as_alice.format("grep CapEff /proc/self/status"))
+        assert caps.split()[1] == "0000000000000000", caps
+        host.fail(as_alice.format("curl -sf --max-time 3 http://${serverIP}:8080"))
+
+    with subtest("vpntunnel is reinstalled when the wrappers are recreated"):
+        # suid-sgid-wrappers.service can run more than once during boot, and
+        # recreates the wrapper directory each time
+        host.succeed("systemctl start suid-sgid-wrappers.service")
+        host.wait_until_succeeds("test -x /run/wrappers/bin/vpntunnel", timeout=30)
+        host.succeed(as_alice.format("curl -sf --max-time 5 http://10.100.0.1:8080") + " | grep 'hello via vpn'")
+
+    with subtest("vpntunnel refuses to run without resolved's directory to hide"):
+        host.succeed("rmdir /run/systemd/resolve")
+        out = host.fail(as_alice.format("true") + " 2>&1")
+        assert "can't be hidden" in out, out
+        # The module creates it again
+        host.succeed("systemd-tmpfiles --create")
+        host.succeed(as_alice.format("true"))
 
     def still_works():
         host.wait_until_succeeds(f"{as_confined} curl -sf --max-time 5 http://10.100.0.1:8080 | grep 'hello via vpn'", timeout=60)

@@ -150,7 +150,7 @@
     };
   };
 in {
-  imports = [./systemd.nix] ++ [(mkRenamedOptionModule ["vpnnamespaces"] ["vpnNamespaces"])];
+  imports = [./systemd.nix ./vpntunnel-wrapper.nix] ++ [(mkRenamedOptionModule ["vpnnamespaces"] ["vpnNamespaces"])];
 
   options.vpnNamespaces = mkOption {
     type = attrsOf (submodule [(import ./options.nix)]);

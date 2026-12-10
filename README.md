@@ -177,6 +177,28 @@ systemd.services.<name>.vpnConfinement = {
 
 See all options and their descriptions in the [module file](modules/options.nix).
 
+## Run any program in a VPN network namespace
+
+`vpntunnel` runs a program in a VPN network namespace, with the same DNS leak protection as confined systemd services. Unlike `ip netns exec`, it hides the host's DNS services from the program, and normal users can run it without root.
+
+```nix
+# configuration.nix
+
+vpnNamespaces.<name> = { ... };
+programs.vpntunnel.enable = true;
+```
+
+```bash
+vpntunnel <name> <command> [args...]
+
+# Example
+vpntunnel wg firefox
+```
+
+> [!IMPORTANT]
+> Be cautious when wrapping a program that already has an instance running.
+> For example, browsers such as Firefox will use the existing instance and simply open a new window. This means the new window is still running on the host and not inside the VPN network namespace!
+
 ## Startup without internet access
 
 Each namespace is managed by two systemd services:
