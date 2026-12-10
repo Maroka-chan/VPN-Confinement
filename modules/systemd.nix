@@ -39,6 +39,8 @@
   # without having to restart them.
   resolvedDir = "/run/systemd/resolve";
 
+  inherit (import ./nscd-utils.nix) nscdServiceName nscdDir;
+
   # The system's configuration. Inside each service's settings below,
   # `config` is the service's own configuration instead.
   systemConfig = config;
@@ -116,10 +118,16 @@ in {
             (let
               vpn = config.vpnConfinement.vpnNamespace;
               namespace = systemConfig.vpnNamespaces.${vpn} or null;
+
+              # Whether the service gets the namespace's nscd as /run/nscd.
+              # The host's stays hidden from the namespace's nscd itself, and
+              # from all confined services when nscd is disabled.
+              useNamespaceNscd = systemConfig.services.nscd.enable && name != nscdServiceName vpn;
             in
               mkIf config.vpnConfinement.enable {
                 bindsTo = ["${vpn}.service"];
-                after = ["${vpn}.service"];
+                after = ["${vpn}.service"] ++ optional useNamespaceNscd "${nscdServiceName vpn}.service";
+                wants = optional useNamespaceNscd "${nscdServiceName vpn}.service";
 
                 # A configuration change reloads the namespace, so confined
                 # services keep running. A service bound to the namespace's
@@ -133,10 +141,9 @@ in {
                 serviceConfig = {
                   NetworkNamespacePath = "/run/netns/${vpn}";
 
-                  InaccessiblePaths = [
-                    "/run/nscd"
-                    "/run/resolvconf"
-                  ];
+                  InaccessiblePaths =
+                    optional (!useNamespaceNscd) "/run/nscd"
+                    ++ ["/run/resolvconf"];
 
                   TemporaryFileSystem = ["${resolvedDir}:ro"];
 
@@ -144,7 +151,8 @@ in {
                   # (stub or uplink mode)
                   BindReadOnlyPaths =
                     map (path: "/etc/netns/${vpn}/resolv.conf:${path}:norbind")
-                    ["/etc/resolv.conf" "${resolvedDir}/stub-resolv.conf" "${resolvedDir}/resolv.conf"];
+                    ["/etc/resolv.conf" "${resolvedDir}/stub-resolv.conf" "${resolvedDir}/resolv.conf"]
+                    ++ optional useNamespaceNscd "${nscdDir vpn}:/run/nscd";
                 };
               })
           ];
