@@ -33,8 +33,11 @@
   # host's resolver, which isn't reachable from the namespace. Instead they
   # get their own empty directory there, holding the namespace's resolv.conf.
   # That also hides resolved's socket, so lookups can't go around the VPN.
+  #
+  # Confined services get that directory whether resolved is enabled or not,
+  # so it stays hidden from running services when resolved is started later,
+  # without having to restart them.
   resolvedDir = "/run/systemd/resolve";
-  resolvedEnabled = config.services.resolved.enable or false;
 
   # The system's configuration. Inside each service's settings below,
   # `config` is the service's own configuration instead.
@@ -135,15 +138,13 @@ in {
                     "/run/resolvconf"
                   ];
 
-                  TemporaryFileSystem = mkIf resolvedEnabled ["${resolvedDir}:ro"];
+                  TemporaryFileSystem = ["${resolvedDir}:ro"];
 
+                  # /etc/resolv.conf, and both names it points to with resolved
+                  # (stub or uplink mode)
                   BindReadOnlyPaths =
-                    if resolvedEnabled
-                    then
-                      # Both names /etc/resolv.conf may point to (stub or uplink mode)
-                      map (file: "/etc/netns/${vpn}/resolv.conf:${resolvedDir}/${file}:norbind")
-                      ["stub-resolv.conf" "resolv.conf"]
-                    else ["/etc/netns/${vpn}/resolv.conf:/etc/resolv.conf:norbind"];
+                    map (path: "/etc/netns/${vpn}/resolv.conf:${path}:norbind")
+                    ["/etc/resolv.conf" "${resolvedDir}/stub-resolv.conf" "${resolvedDir}/resolv.conf"];
                 };
               })
           ];
