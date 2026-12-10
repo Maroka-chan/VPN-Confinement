@@ -131,8 +131,9 @@ in {
     in_service = f"nsenter -t {pid} -m -n"
     expected = {
         "confined": (pid, "netns"),
-        "vpntunnel": (start_vpntunnel(machine), "hidden"),
+        "vpntunnel": (start_vpntunnel(machine), "netns"),
     }
+    as_alice = "su alice -c '/run/wrappers/bin/vpntunnel wg {}'"
 
     with subtest("a confined service with a dynamic user can look up its user"):
         machine.wait_for_unit("dynamic.service")
@@ -143,8 +144,17 @@ in {
         nscd_pid = pid_of(machine, "wg-nscd")
         assert machine.succeed(f"ip netns identify {nscd_pid}").strip() == "wg"
 
-    with subtest("confined services use the namespace's nscd, vpntunnel none"):
+    with subtest("confined services and vpntunnel use the namespace's nscd"):
         assert_nscd(machine, expected)
+
+    with subtest("commands run with vpntunnel can look up dynamic users"):
+        # The dynamic user exists while dynamic.service is active, and only
+        # an NSS module knows it
+        out = machine.succeed(as_alice.format("getent passwd dynamic"))
+        assert out.startswith("dynamic:"), out
+
+        machine.succeed(as_alice.format("getent ahosts localhost"))
+        machine.fail(as_alice.format("getent ahosts _gateway"))
 
     with subtest("the namespace's nscd doesn't ask resolved"):
         hosts = machine.succeed(f"nsenter -t {nscd_pid} -m grep ^hosts: /etc/nsswitch.conf")

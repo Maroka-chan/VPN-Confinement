@@ -129,12 +129,20 @@ static void hide_resolved(const char *ns) {
 
 #define NSCD_DIR "/run/nscd"
 
-// Hides the host's nscd, which resolves names outside the VPN.
+// Replaces the host's nscd, which resolves names outside the VPN, with the
+// namespace's, which the NixOS module runs when nscd is enabled. glibc on
+// NixOS loads NSS modules only in nscd, so without one, lookups such as
+// those of systemd's dynamic users fail.
+//
+// The namespace's nscd has its socket in /run/nscd-<ns>. That directory is
+// bound over /run/nscd, so the command connects to it as it would to the
+// host's. When the directory doesn't exist, for example because nscd is
+// disabled, the host's nscd directory is only hidden.
 //
 // /run/nscd must exist, also without nscd, so it stays hidden when nscd is
 // started after the command. The NixOS module creates it, and keeps it
 // when nscd stops. Without it, vpntunnel refuses to run.
-static void hide_nscd(void) {
+static void use_namespace_nscd(const char *ns) {
     struct stat st;
 
     if (stat(NSCD_DIR, &st) != 0 || !S_ISDIR(st.st_mode)) {
@@ -145,7 +153,21 @@ static void hide_nscd(void) {
         exit(1);
     }
 
-    mask_path_if_exists(NSCD_DIR);
+    char src[sizeof(NSCD_DIR) + 1 + IFNAMSIZ];
+    snprintf(src, sizeof(src), "%s-%s", NSCD_DIR, ns);
+
+    if (stat(src, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        mask_path_if_exists(NSCD_DIR);
+        return;
+    }
+
+    if (do_mount(src, NSCD_DIR, NULL, MS_BIND) != 0) {
+        exit(1);
+    }
+    if (mount(NULL, NSCD_DIR, NULL, MS_REMOUNT | MS_RDONLY | MS_BIND, NULL) != 0) {
+        fprintf(stderr, "Failed to remount %s read-only: %s\n", NSCD_DIR, strerror(errno));
+        exit(1);
+    }
 }
 
 static void drop_privileges(void) {
@@ -271,7 +293,7 @@ int main(int argc, char *argv[]) {
     // Similar to systemd InaccessiblePaths, but more robust: MS_PRIVATE
     // ensures these paths cannot become accessible even if the host adds
     // or removes mounts after we enter the namespace.
-    hide_nscd();
+    use_namespace_nscd(ns);
     mask_path_if_exists("/run/resolvconf");
     hide_resolved(ns);
     // mDNS can leak local network queries
