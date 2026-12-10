@@ -23,7 +23,10 @@ in {
     in {
       description = "Install vpntunnel with capabilities";
 
-      wantedBy = ["sysinit.target"];
+      # suid-sgid-wrappers.service recreates the wrapper directory without
+      # vpntunnel each time it runs, which can be more than once during
+      # boot. Being wanted by it reinstalls vpntunnel after every run.
+      wantedBy = ["sysinit.target" "suid-sgid-wrappers.service"];
       partOf = ["suid-sgid-wrappers.service"];
       after = ["suid-sgid-wrappers.service"];
       before = ["sysinit.target" "shutdown.target"];

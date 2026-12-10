@@ -159,6 +159,13 @@ in {
         assert caps.split()[1] == "0000000000000000", caps
         host.fail(as_alice.format("curl -sf --max-time 3 http://${serverIP}:8080"))
 
+    with subtest("vpntunnel is reinstalled when the wrappers are recreated"):
+        # suid-sgid-wrappers.service can run more than once during boot, and
+        # recreates the wrapper directory each time
+        host.succeed("systemctl start suid-sgid-wrappers.service")
+        host.wait_until_succeeds("test -x /run/wrappers/bin/vpntunnel", timeout=30)
+        host.succeed(as_alice.format("curl -sf --max-time 5 http://10.100.0.1:8080") + " | grep 'hello via vpn'")
+
     def still_works():
         host.wait_until_succeeds(f"{as_confined} curl -sf --max-time 5 http://10.100.0.1:8080 | grep 'hello via vpn'", timeout=60)
         out = host.succeed(f"{as_confined} getent hosts test.vpn")
