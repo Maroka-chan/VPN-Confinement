@@ -3,7 +3,11 @@
   lib,
   pkgs,
   ...
-}: {
+}: let
+  # Built from the system's own nixpkgs, also when the module is imported
+  # without the flake or with nixpkgs.pkgs set, where overlays don't apply
+  vpntunnel = pkgs.callPackage ../pkgs/vpn-tunnel.nix {};
+in {
   options.programs.vpntunnel.enable = lib.mkEnableOption "vpntunnel";
 
   config = lib.mkIf config.programs.vpntunnel.enable {
@@ -39,7 +43,7 @@
         rm -f "${wrapperDir}/vpntunnel"
 
         # Copy vpntunnel binary
-        cp ${pkgs.vpntunnel}/bin/vpntunnel "${wrapperDir}/vpntunnel"
+        cp ${vpntunnel}/bin/vpntunnel "${wrapperDir}/vpntunnel"
 
         # Prevent races
         chmod 0000 "${wrapperDir}/vpntunnel"

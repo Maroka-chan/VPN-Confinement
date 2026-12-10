@@ -1,14 +1,12 @@
 {
   outputs = inputs: {
+    # vpntunnel, for adding it to your own package set
     overlays.default = final: prev: {
       vpntunnel = prev.callPackage ./pkgs/vpn-tunnel.nix {};
     };
 
     nixosModules = rec {
-      vpnConfinement = {
-        imports = [./modules/vpn-netns.nix];
-        nixpkgs.overlays = [inputs.self.overlays.default];
-      };
+      vpnConfinement = ./modules/vpn-netns.nix;
       default = vpnConfinement;
     };
   };
