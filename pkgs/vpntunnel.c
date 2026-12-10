@@ -127,6 +127,27 @@ static void hide_resolved(const char *ns) {
     }
 }
 
+#define NSCD_DIR "/run/nscd"
+
+// Hides the host's nscd, which resolves names outside the VPN.
+//
+// /run/nscd must exist, also without nscd, so it stays hidden when nscd is
+// started after the command. The NixOS module creates it, and keeps it
+// when nscd stops. Without it, vpntunnel refuses to run.
+static void hide_nscd(void) {
+    struct stat st;
+
+    if (stat(NSCD_DIR, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        fprintf(stderr,
+                "Error: %s doesn't exist, so it can't be hidden from the command.\n"
+                "Create it as root, e.g. with: mkdir -p %s\n",
+                NSCD_DIR, NSCD_DIR);
+        exit(1);
+    }
+
+    mask_path_if_exists(NSCD_DIR);
+}
+
 static void drop_privileges(void) {
     // Drop all capabilities before exec, preserving only ambient capabilities.
     //
@@ -250,7 +271,7 @@ int main(int argc, char *argv[]) {
     // Similar to systemd InaccessiblePaths, but more robust: MS_PRIVATE
     // ensures these paths cannot become accessible even if the host adds
     // or removes mounts after we enter the namespace.
-    mask_path_if_exists("/run/nscd");
+    hide_nscd();
     mask_path_if_exists("/run/resolvconf");
     hide_resolved(ns);
     // mDNS can leak local network queries

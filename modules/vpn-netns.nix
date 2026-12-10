@@ -168,9 +168,25 @@ in {
         mapAttrs' (n: v: nameValuePair n (namespaceToService n v)) config.vpnNamespaces
         // mapAttrs' (n: v: nameValuePair (tunnelServiceName n) (namespaceToTunnelService n v)) config.vpnNamespaces;
 
-      # Make sure resolvconf path exists
-      systemd.tmpfiles.rules = ["d /run/resolvconf 0755 root root"];
+      systemd.tmpfiles.rules = [
+        # Make sure resolvconf path exists
+        "d /run/resolvconf 0755 root root"
+
+        # Confined services and vpntunnel hide the host's nscd, which
+        # resolves names outside the VPN, by mounting over its directory.
+        # It must exist for that also without nscd, as nscd may be enabled
+        # later. The ":" prefixes leave an existing directory alone.
+        "d /run/nscd :0755 :root :root -"
+      ];
     }
+
+    # systemd removes a runtime directory when its service stops, and the
+    # kernel then removes the mounts on it in all mount namespaces. Confined
+    # services and commands run with vpntunnel would see the host's nscd
+    # after it restarts, so keep the directory.
+    (mkIf config.services.nscd.enable {
+      systemd.services.nscd.serviceConfig.RuntimeDirectoryPreserve = "yes";
+    })
 
     # Announce the namespaces' DNS-SD services from the host via
     # systemd-resolved, with the host's address and the mapped ports

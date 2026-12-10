@@ -13,6 +13,7 @@
         checks.e2e = pkgs.testers.runNixOSTest ./e2e.nix;
         checks.dnssd = pkgs.testers.runNixOSTest ./dnssd.nix;
         checks.resolv = pkgs.testers.runNixOSTest ./resolv.nix;
+        checks.nscd = pkgs.testers.runNixOSTest ./nscd.nix;
       };
     };
 }
