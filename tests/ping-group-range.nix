@@ -63,9 +63,9 @@ in {
     # of a user namespace that only maps 65536 UIDs and GIDs, with its own
     # network and mount namespaces.
     #
-    # A systemd-nspawn container with private users can't be used: it gives
-    # the container no fully visible sysfs, so `ip netns exec` can't mount
-    # one ("Mount too revealing") and the script fails before the sysctl.
+    # nspawn.nix runs the module in a real container, but there the container
+    # already has a valid ping_group_range to copy. Here it still has the
+    # kernel's default, whose GIDs aren't mapped.
     container = {pkgs, ...}: {
       imports = [vpnConfig];
       # Started by hand inside the user namespace
