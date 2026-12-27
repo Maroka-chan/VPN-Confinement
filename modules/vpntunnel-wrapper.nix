@@ -18,39 +18,17 @@ in {
     # as resolved owns it while it runs.
     systemd.tmpfiles.rules = ["d /run/systemd/resolve :0755 :root :root -"];
 
-    systemd.services.vpntunnel-wrapper = let
-      wrapperDir = config.security.wrapperDir;
-    in {
-      description = "Install vpntunnel with capabilities";
-
-      # suid-sgid-wrappers.service recreates the wrapper directory without
-      # vpntunnel each time it runs, which can be more than once during
-      # boot. Being wanted by it reinstalls vpntunnel after every run.
-      wantedBy = ["sysinit.target" "suid-sgid-wrappers.service"];
-      partOf = ["suid-sgid-wrappers.service"];
-      after = ["suid-sgid-wrappers.service"];
-      before = ["sysinit.target" "shutdown.target"];
-      conflicts = ["shutdown.target"];
-
-      unitConfig = {
-        DefaultDependencies = false;
-        RequiresMountsFor = [
-          "/nix/store"
-          "/run/wrappers"
-        ];
-      };
-
-      serviceConfig.Type = "oneshot";
-
-      script = ''
-        # Ensure wrapper directory exists (created by suid-sgid-wrappers)
-        if [ ! -d "${wrapperDir}" ]; then
-          echo "Error: ${wrapperDir} does not exist"
-          exit 1
-        fi
-
-        # Remove old version if exists (for updates)
-        rm -f "${wrapperDir}/vpntunnel"
+    # suid-sgid-wrappers.service recreates the wrapper directory without
+    # vpntunnel each time it runs, which can be more than once during boot.
+    # Installing vpntunnel as part of that service makes every run include
+    # it. In a service of its own, a run that starts while vpntunnel is being
+    # installed would leave it missing: systemd merges the request to install
+    # it again into the job that is already running.
+    systemd.services.suid-sgid-wrappers.serviceConfig.ExecStartPost = let
+      inherit (config.security) wrapperDir;
+      install = pkgs.writeShellScript "install-vpntunnel" ''
+        set -e
+        export PATH=${lib.makeBinPath [pkgs.coreutils pkgs.libcap]}
 
         # Copy vpntunnel binary
         cp ${vpntunnel}/bin/vpntunnel "${wrapperDir}/vpntunnel"
@@ -60,11 +38,12 @@ in {
         chown root:root "${wrapperDir}/vpntunnel"
 
         # Set capabilities WITHOUT cap_setpcap (no ambient conversion)
-        ${pkgs.libcap}/bin/setcap cap_sys_admin+ep "${wrapperDir}/vpntunnel"
+        setcap cap_sys_admin+ep "${wrapperDir}/vpntunnel"
 
         # Set executable permissions
         chmod 0511 "${wrapperDir}/vpntunnel"
       '';
-    };
+      # "-": the other wrappers are in place already, so don't fail them
+    in ["-${install}"];
   };
 }
