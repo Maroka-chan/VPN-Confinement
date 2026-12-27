@@ -390,8 +390,9 @@ in
           || ip6tables -t nat -A POSTROUTING -j ${netnsName}-postrouting
       ''}
 
-      # Allow unprivileged ICMP sockets.
-      # This is the default on the host, so we just match it to make ping work.
-      ip netns exec ${netnsName} sysctl -w net.ipv4.ping_group_range="0 2147483647"
+      # Allow unprivileged ICMP sockets, matching the host setting.
+      # Best effort since containers with a restricted gid mapping reject the range.
+      ping_group_range="$(cat /proc/sys/net/ipv4/ping_group_range)"
+      ip netns exec ${netnsName} sysctl -w net.ipv4.ping_group_range="$ping_group_range" || true
     '';
   }
