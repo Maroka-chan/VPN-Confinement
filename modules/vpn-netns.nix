@@ -157,33 +157,15 @@
   # runs its own. Like the host's, it's nsncd, which doesn't cache.
   nscdEnabled = config.services.nscd.enable;
 
-  # The host's nsswitch.conf, except that host names are only looked up in
-  # /etc/hosts, the namespace's own addresses and the VPN's DNS server.
-  # resolve would ask systemd-resolved, and mdns the host's avahi, both of
-  # which resolve outside the VPN.
-  namespaceNsswitch = let
-    db = name: concatStringsSep " " config.system.nssDatabases.${name};
-  in
-    pkgs.writeText "netns-nsswitch.conf" ''
-      passwd:    ${db "passwd"}
-      group:     ${db "group"}
-      shadow:    ${db "shadow"}
-      sudoers:   ${db "sudoers"}
-
-      hosts:     files myhostname dns
-      networks:  files
-
-      ethers:    files
-      services:  ${db "services"}
-      protocols: files
-      rpc:       files
-
-      subuid:    ${db "subuid"}
-      subgid:    ${db "subgid"}
-    '';
-
-  # Confined in the namespace like the services that use it (see
-  # systemd.nix), so its lookups use the namespace's resolv.conf
+  # Only looks up users, groups and the like. It ignores host name lookups,
+  # so programs do those themselves, with the namespace's resolv.conf:
+  #
+  # - The host's nsswitch.conf can make nscd ask the host's avahi, which
+  #   resolves outside the VPN. Programs can't load the module for that.
+  # - nsncd has a limited number of workers. While the VPN is down, host name
+  #   lookups would occupy them all, and user lookups would fail.
+  #
+  # Confined in the namespace like the services that use it (see systemd.nix)
   namespaceToNscdService = name: {
     description = "Name Service Cache Daemon (nsncd) for the ${name} network namespace";
     bindsTo = ["${name}.service"];
@@ -205,10 +187,10 @@
       Group = config.services.nscd.group;
       Environment = [
         "NSNCD_HANDOFF_TIMEOUT=10"
+        "NSNCD_IGNORE_HOSTS=true"
         "NSNCD_SOCKET_PATH=${nscdDir name}/socket"
       ];
       ReadWritePaths = [(nscdDir name)];
-      BindReadOnlyPaths = ["${namespaceNsswitch}:/etc/nsswitch.conf"];
       RemoveIPC = true;
       PrivateTmp = true;
       NoNewPrivileges = true;

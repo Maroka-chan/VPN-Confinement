@@ -8,7 +8,7 @@
 <br/>
 
 > [!IMPORTANT]
-> To prevent DNS leaks, the host's DNS services, such as nscd and systemd-resolved, are blocked for confined services. Each VPN network namespace runs its own nscd instead, which uses the DNS servers from your WireGuard config. DNS can still leak in other ways, and DoT and DoH have not been tested, so you are always advised to monitor and test for DNS leaks yourself.
+> To prevent DNS leaks, the host's DNS services, such as nscd and systemd-resolved, are blocked for confined services. Host names are looked up with the DNS servers from your WireGuard config instead. DNS can still leak in other ways, and DoT and DoH have not been tested, so you are always advised to monitor and test for DNS leaks yourself.
 
 # Installation
 
@@ -205,7 +205,7 @@ Each namespace is managed by these systemd services:
 
 - `<name>.service` sets up the network namespace, its interfaces and the kill switch. It doesn't need network access, so confined services start right away.
 - `<name>-tunnel.service` configures WireGuard inside the namespace. If an `Endpoint` hostname can't be resolved yet, it keeps retrying in the background until it can.
-- `<name>-nscd.service` looks up users and host names for confined services and `vpntunnel`. It follows the host's `services.nscd.enable`, which is on by default. If you turn that on later, the rebuild adds it and restarts the confined services to use it.
+- `<name>-nscd.service` looks up users and groups for confined services and `vpntunnel`. It follows the host's `services.nscd.enable`, which is on by default. If you turn that on later, the rebuild adds it and restarts the confined services to use it.
 
 Until the tunnel is configured, and whenever the VPN server can't be reached, confined services have no internet access. Traffic never bypasses the tunnel. Once the endpoint is reachable, WireGuard connects without restarting anything.
 

@@ -72,6 +72,20 @@ in {
     };
   };
 
+  # The host's nsswitch.conf makes nscd ask avahi for .local names
+  nodes.avahi = {
+    imports = [common];
+
+    services.avahi = {
+      enable = true;
+      nssmdns4 = true;
+      publish = {
+        enable = true;
+        addresses = true;
+      };
+    };
+  };
+
   # Boots without nscd, and enables it while confined services and a
   # command run with vpntunnel are running
   nodes.nonscd = {pkgs, ...}: {
@@ -156,10 +170,7 @@ in {
         machine.succeed(as_alice.format("getent ahosts localhost"))
         machine.fail(as_alice.format("getent ahosts _gateway"))
 
-    with subtest("the namespace's nscd doesn't ask resolved"):
-        hosts = machine.succeed(f"nsenter -t {nscd_pid} -m grep ^hosts: /etc/nsswitch.conf")
-        assert hosts.split() == ["hosts:", "files", "myhostname", "dns"], hosts
-
+    with subtest("confined services don't ask resolved"):
         # The host resolves _gateway, through nscd and resolved
         out = machine.succeed("getent ahostsv4 _gateway")
         assert "192.168.1.254" in out, out
@@ -167,9 +178,20 @@ in {
         # Lookups work in the confined service, here from /etc/hosts
         machine.succeed(f"{in_service} getent ahosts localhost")
 
-        # But the namespace's nscd can't ask resolved, so only the VPN's DNS
-        # server is left, which doesn't know _gateway and isn't reachable here
+        # But it can't ask resolved, so only the VPN's DNS server is left,
+        # which doesn't know _gateway and isn't reachable here
         machine.fail(f"{in_service} getent ahosts _gateway")
+
+    with subtest("user lookups work while host name lookups are stuck"):
+        # Once the tunnel is configured, lookups wait for a DNS server that
+        # never answers. There are more of them than nsncd has workers.
+        machine.wait_until_succeeds('[ "$(systemctl show -p SubState --value wg-tunnel.service)" = exited ]', timeout=90)
+        machine.succeed(f"for i in $(seq 40); do {in_service} getent ahosts host$i.test >/dev/null 2>&1 & done")
+        machine.sleep(1)
+        assert int(machine.succeed("pgrep -c getent")) == 40
+        machine.succeed(f"{in_service} timeout 3 getent passwd dynamic")
+        assert int(machine.succeed("pgrep -c getent")) == 40
+        machine.succeed("pkill getent")
 
     with subtest("confined services keep using it when it restarts"):
         machine.succeed("systemctl restart wg-nscd.service")
@@ -185,6 +207,15 @@ in {
         assert_nscd(machine, expected)
         for name, (pid, _) in expected.items():
             machine.fail(f"nsenter -t {pid} -m -n getent ahostsv4 _gateway")
+
+    with subtest("confined services and vpntunnel don't ask the host's avahi"):
+        avahi.wait_for_unit("confined.service")
+        avahi.wait_for_unit("wg-nscd.service")
+        # The host resolves its own name, through nscd and avahi
+        avahi.wait_until_succeeds("getent ahostsv4 avahi.local", timeout=60)
+        avahi.fail(f"nsenter -t {pid_of(avahi, 'confined')} -m -n getent ahostsv4 avahi.local")
+        avahi.wait_until_succeeds("test -x /run/wrappers/bin/vpntunnel", timeout=60)
+        avahi.fail(as_alice.format("getent ahostsv4 avahi.local"))
 
     # Switching starts new units only for targets that are active already
     nonscd.wait_for_unit("multi-user.target")
