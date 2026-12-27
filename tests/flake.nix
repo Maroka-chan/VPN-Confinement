@@ -16,6 +16,7 @@
         checks.nspawn = pkgs.testers.runNixOSTest ./nspawn.nix;
         checks.vpntunnel-wrapper = pkgs.testers.runNixOSTest ./vpntunnel-wrapper.nix;
         checks.types = pkgs.callPackage ./types.nix {};
+        checks.nscd = pkgs.testers.runNixOSTest ./nscd.nix;
       };
     };
 }

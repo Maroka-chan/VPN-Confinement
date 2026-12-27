@@ -1,0 +1,135 @@
+{lib, ...}: let
+  # A namespace with a confined service, and vpntunnel for running commands
+  # in it as the normal user alice
+  common = {pkgs, ...}: {
+    imports = [(import ../modules/vpn-netns.nix)];
+
+    environment.etc."wireguard/wg0.conf".text = ''
+      [Interface]
+      PrivateKey = 8PZQ8felOfsPGDaAPdHaJlkf0hcCn6JGhU1DJq5Ts3M=
+      Address = 10.100.0.2/24
+      DNS = 1.1.1.1
+
+      [Peer]
+      PublicKey = ObYLOQ9jBDhE2a/Jxgzg3f+Navp0rXjkctKCelb0xEI=
+      AllowedIPs = 0.0.0.0/0
+      Endpoint = 127.0.0.1:51820
+    '';
+
+    vpnNamespaces.wg = {
+      enable = true;
+      wireguardConfigFile = "/etc/wireguard/wg0.conf";
+    };
+
+    systemd.services.confined = {
+      wantedBy = ["multi-user.target"];
+      vpnConfinement = {
+        enable = true;
+        vpnNamespace = "wg";
+      };
+      serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
+    };
+
+    programs.vpntunnel.enable = true;
+    users.users.alice.isNormalUser = true;
+    environment.systemPackages = [pkgs.getent];
+  };
+in {
+  name = "VPN-Confinement nscd";
+
+  # The host's nscd resolves names outside the VPN, so confined services
+  # and commands run with vpntunnel must not reach it, also not after it
+  # restarts or when it's enabled after they started
+  nodes.machine = {
+    imports = [common];
+
+    services.resolved.enable = true;
+
+    # resolved synthesizes the name _gateway for the default gateway, so the
+    # test has a name that only resolved can answer
+    networking.defaultGateway = {
+      address = "192.168.1.254";
+      interface = "eth1";
+    };
+  };
+
+  # Boots without nscd, and enables it while confined services and a
+  # command run with vpntunnel are running
+  nodes.nonscd = {pkgs, ...}: {
+    imports = [common];
+
+    services.nscd.enable = false;
+    system.nssModules = lib.mkForce [];
+
+    # A confined service that switching configurations never restarts
+    systemd.services.kept = {
+      wantedBy = ["multi-user.target"];
+      restartIfChanged = false;
+      vpnConfinement = {
+        enable = true;
+        vpnNamespace = "wg";
+      };
+      serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
+    };
+
+    specialisation.withNscd.configuration.services.nscd.enable = lib.mkForce true;
+  };
+
+  testScript = {nodes, ...}: ''
+    def pid_of(node, service):
+        return node.succeed(f"systemctl show -p MainPID --value {service}.service").strip()
+
+    def start_vpntunnel(node):
+        node.wait_until_succeeds("test -x /run/wrappers/bin/vpntunnel", timeout=60)
+        node.succeed("su alice -c '/run/wrappers/bin/vpntunnel wg sleep infinity' >/dev/null 2>&1 &")
+        return node.wait_until_succeeds("pgrep -u alice -x sleep").strip()
+
+    # Fails if the process sees the host's nscd socket
+    def assert_nscd_hidden(node, name, pid):
+        node.succeed(f"nsenter -t {pid} -m true")
+        node.fail(f"nsenter -t {pid} -m test -S /run/nscd/socket")
+
+    machine.wait_for_unit("nscd.service")
+    machine.wait_for_unit("confined.service")
+    pids = {"confined": pid_of(machine, "confined"), "vpntunnel": start_vpntunnel(machine)}
+
+    with subtest("confined services and vpntunnel don't reach the host's nscd"):
+        for name, pid in pids.items():
+            assert_nscd_hidden(machine, name, pid)
+
+    with subtest("also not after it restarts"):
+        machine.succeed("systemctl restart nscd.service")
+        machine.wait_until_succeeds("test -S /run/nscd/socket")
+
+        # The host resolves _gateway, through nscd and resolved
+        out = machine.succeed("getent ahostsv4 _gateway")
+        assert "192.168.1.254" in out, out
+
+        for name, pid in pids.items():
+            assert_nscd_hidden(machine, name, pid)
+            machine.fail(f"nsenter -t {pid} -m -n getent ahostsv4 _gateway")
+
+    # Switching starts new units only for targets that are active already
+    nonscd.wait_for_unit("multi-user.target")
+    nonscd.wait_for_unit("confined.service")
+    nonscd.wait_for_unit("kept.service")
+
+    with subtest("without nscd, its directory exists to be hidden"):
+        nonscd.fail("systemctl cat nscd.service")
+        nonscd.succeed("test -d /run/nscd")
+        pids = {service: pid_of(nonscd, service) for service in ["confined", "kept"]}
+        pids["vpntunnel"] = start_vpntunnel(nonscd)
+
+    with subtest("running services don't reach nscd when it's enabled later"):
+        nonscd.succeed(
+          "${nodes.nonscd.system.build.toplevel}/specialisation/withNscd"
+          "/bin/switch-to-configuration test")
+        nonscd.wait_for_unit("nscd.service")
+        nonscd.wait_until_succeeds("test -S /run/nscd/socket")
+
+        assert pid_of(nonscd, "kept") == pids["kept"], "kept was restarted"
+        pids["confined"] = pid_of(nonscd, "confined")
+        for name, pid in pids.items():
+            assert_nscd_hidden(nonscd, name, pid)
+  '';
+}
