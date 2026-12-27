@@ -19,6 +19,7 @@
   # Runs a command in the namespace. `ip netns exec` and `ip -n` also mount a
   # new /sys, which the kernel refuses in containers that only see part of
   # sysfs, such as systemd-nspawn with private users.
+  # Commands therefore still see the host's /sys/class/net and resolv.conf.
   inNetns = "nsenter --net=/run/netns/${netnsName}";
 
   wgInterface = "${netnsName}0";
