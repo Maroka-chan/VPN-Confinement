@@ -213,6 +213,24 @@ Until the tunnel is configured, and whenever the VPN server can't be reached, co
 
 Check the tunnel with `systemctl status <name>-tunnel` and `sudo ip netns exec <name> wg show`.
 
+## Testing for DNS leaks
+
+The note above advises testing for DNS leaks yourself. Two quick ways to do it, with `wg` standing for your namespace name:
+
+```bash
+# Ask the resolver that actually reached the authoritative servers to identify itself.
+# The address printed should belong to your VPN provider, not to your ISP or your LAN.
+vpntunnel wg dig +short TXT whoami.ds.akahelp.net
+vpntunnel wg dig +short TXT o-o.myaddr.l.google.com
+
+# Repeat over TCP, which takes a different path from UDP lookups
+vpntunnel wg dig +tcp +short TXT whoami.ds.akahelp.net
+```
+
+Run the same commands without `vpntunnel` to see what the host uses: the two results should differ.
+
+For applications that resolve names themselves (browsers with DNS over HTTPS, for example), start a separate browser instance inside the namespace, as explained above, with its own profile, such as `vpntunnel wg firefox --no-remote --profile /tmp/vpn-test`, then open a browser-based test such as [dnsleaktest.com](https://www.dnsleaktest.com) or the [AnonymFlow DNS leak test](https://www.anonymflow.com/en/tools/dns-leak-test), which names each resolver that answered and flags any outside the VPN exit country.
+
 ## Changing the configuration
 
 When a namespace's options change, `nixos-rebuild switch` reloads `<name>.service` instead of restarting it. The existing namespace is reconfigured in place, and confined services keep running in it. The firewall is replaced in a single step, so the kill switch stays in place throughout. Only changing `namespaceAddress` or `namespaceAddressIPv6` also restarts the confined services, as a service bound to the old address would stop working.
