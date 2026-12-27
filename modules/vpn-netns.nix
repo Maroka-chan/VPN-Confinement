@@ -90,6 +90,7 @@
   optionalIPv6String = x: optionalString isIPv6Enabled x;
 
   tunnelServiceName = name: "${name}-tunnel";
+  inherit (import ./nscd-utils.nix) nscdServiceName nscdDir;
 
   # Sets up the namespace, its interfaces and the kill switch. Needs no
   # network, so it isn't ordered after network-online.target, and confined
@@ -149,6 +150,56 @@
       ExecStopPost = "${tunnel.down}/bin/${name}-tunnel-down";
     };
   };
+
+  # glibc on NixOS loads NSS modules, such as systemd's for the users of
+  # DynamicUser services, only in nscd. Confined services can't use the
+  # host's nscd, which resolves names outside the VPN, so each namespace
+  # runs its own. Like the host's, it's nsncd, which doesn't cache.
+  nscdEnabled = config.services.nscd.enable;
+
+  # Only looks up users, groups and the like. It ignores host name lookups,
+  # so programs do those themselves, with the namespace's resolv.conf:
+  #
+  # - The host's nsswitch.conf can make nscd ask the host's avahi, which
+  #   resolves outside the VPN. Programs can't load the module for that.
+  # - nsncd has a limited number of workers. While the VPN is down, host name
+  #   lookups would occupy them all, and user lookups would fail.
+  #
+  # Confined in the namespace like the services that use it (see systemd.nix)
+  namespaceToNscdService = name: {
+    description = "Name Service Cache Daemon (nsncd) for the ${name} network namespace";
+    bindsTo = ["${name}.service"];
+    after = ["${name}.service"];
+    wantedBy = ["${name}.service"];
+
+    vpnConfinement = {
+      enable = true;
+      vpnNamespace = name;
+    };
+
+    environment.LD_LIBRARY_PATH = config.system.nssModules.path;
+
+    # Hardened like the host's nscd service
+    serviceConfig = {
+      ExecStart = "${pkgs.nsncd}/bin/nsncd";
+      Type = "notify";
+      User = config.services.nscd.user;
+      Group = config.services.nscd.group;
+      Environment = [
+        "NSNCD_HANDOFF_TIMEOUT=10"
+        "NSNCD_IGNORE_HOSTS=true"
+        "NSNCD_SOCKET_PATH=${nscdDir name}/socket"
+      ];
+      ReadWritePaths = [(nscdDir name)];
+      RemoveIPC = true;
+      PrivateTmp = true;
+      NoNewPrivileges = true;
+      RestrictSUIDSGID = true;
+      ProtectSystem = "strict";
+      ProtectHome = "read-only";
+      Restart = "always";
+    };
+  };
 in {
   imports = [./systemd.nix ./vpntunnel-wrapper.nix] ++ [(mkRenamedOptionModule ["vpnnamespaces"] ["vpnNamespaces"])];
 
@@ -173,9 +224,10 @@ in {
         "d /run/resolvconf 0755 root root"
 
         # Confined services and vpntunnel hide the host's nscd, which
-        # resolves names outside the VPN, by mounting over its directory.
-        # It must exist for that also without nscd, as nscd may be enabled
-        # later. The ":" prefixes leave an existing directory alone.
+        # resolves names outside the VPN, by mounting over its directory,
+        # either the namespace's nscd directory or an empty one. It must
+        # exist for that also without nscd, as nscd may be enabled later.
+        # The ":" prefixes leave an existing directory alone.
         "d /run/nscd :0755 :root :root -"
       ];
     }
@@ -186,6 +238,16 @@ in {
     # after it restarts, so keep the directory.
     (mkIf config.services.nscd.enable {
       systemd.services.nscd.serviceConfig.RuntimeDirectoryPreserve = "yes";
+    })
+
+    (mkIf nscdEnabled {
+      systemd.services = mapAttrs' (n: _: nameValuePair (nscdServiceName n) (namespaceToNscdService n)) config.vpnNamespaces;
+
+      # Confined services bind this directory, so it exists while nsncd
+      # doesn't run, and stays the same directory when nsncd restarts
+      systemd.tmpfiles.rules =
+        mapAttrsToList (n: _: "d ${nscdDir n} 0755 ${config.services.nscd.user} ${config.services.nscd.group} -")
+        config.vpnNamespaces;
     })
 
     # Announce the namespaces' DNS-SD services from the host via
