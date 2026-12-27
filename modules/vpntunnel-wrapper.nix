@@ -11,6 +11,13 @@ in {
   options.programs.vpntunnel.enable = lib.mkEnableOption "vpntunnel";
 
   config = lib.mkIf config.programs.vpntunnel.enable {
+    assertions = [
+      {
+        assertion = config.security.enableWrappers;
+        message = "programs.vpntunnel.enable requires security.enableWrappers, as vpntunnel is installed with the other wrappers.";
+      }
+    ];
+
     # vpntunnel hides systemd-resolved's directory from the commands it runs.
     # It can only do that when the directory exists, so create it even
     # without resolved: a command started before resolved is enabled would
