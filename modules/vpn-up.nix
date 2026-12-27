@@ -16,6 +16,12 @@
 
   parseWgConfig = import ./wg-config.nix;
 
+  # Runs a command in the namespace. `ip netns exec` and `ip -n` also mount a
+  # new /sys, which the kernel refuses in containers that only see part of
+  # sysfs, such as systemd-nspawn with private users.
+  # Commands therefore still see the host's /sys/class/net and resolv.conf.
+  inNetns = "nsenter --net=/run/netns/${netnsName}";
+
   wgInterface = "${netnsName}0";
   bridge = "${netnsName}-br";
   veth = "veth-${netnsName}";
@@ -147,6 +153,7 @@ in
       bash
       sysctl
       iproute2
+      util-linux
       iptables
     ];
     # The shared config parser sets variables this script doesn't use
@@ -191,7 +198,7 @@ in
       #   sync_addrs [-n <netns>] <interface> <address[/prefix]>...
       sync_addrs() {
         local ip_cmd=( ip ) dev addr current
-        if [[ $1 == -n ]]; then ip_cmd+=( -n "$2" ); shift 2; fi
+        if [[ $1 == -n ]]; then ip_cmd=( nsenter --net="/run/netns/$2" ip ); shift 2; fi
         dev="$1"; shift
 
         local -A wanted=()
@@ -217,7 +224,7 @@ in
       # throughout.
       #   sync_bridge_routes <-4|-6> <bridge address> <destination>...
       sync_bridge_routes() {
-        local ip_cmd=( ip "$1" -n ${netnsName} ) via=$2 dst
+        local ip_cmd=( ${inNetns} ip "$1" ) via=$2 dst
         shift 2
 
         # Let the kernel normalize the destinations, by adding them to a
@@ -262,9 +269,9 @@ in
       # the rule exists already
       #   ensure_dns_rule <-4|-6> <tcp|udp>
       ensure_dns_rule() {
-        ip "$1" -n ${netnsName} rule show \
+        ${inNetns} ip "$1" rule show \
           | grep -qF "ipproto $2 dport 53 lookup 51820" \
-          || ip "$1" -n ${netnsName} rule add \
+          || ${inNetns} ip "$1" rule add \
             ipproto "$2" dport 53 lookup 51820 priority 100
       }
 
@@ -289,13 +296,13 @@ in
         printf '%s' ${escapeShellArg netnsFilterTableV4}
         dns_fw_rules "''${DNS_SERVERS_V4[@]}"
         echo COMMIT
-      } | ip netns exec ${netnsName} iptables-restore
+      } | ${inNetns} iptables-restore
       ${optionalString isIPv6Enabled ''
         {
           printf '%s' ${escapeShellArg netnsFilterTableV6}
           dns_fw_rules "''${DNS_SERVERS_V6[@]}"
           echo COMMIT
-        } | ip netns exec ${netnsName} ip6tables-restore
+        } | ${inNetns} ip6tables-restore
       ''}
 
       # Write resolv.conf into the existing file, if any. Confined services
@@ -308,7 +315,7 @@ in
 
       # Set up the WireGuard interface. It is created in the host namespace
       # and then moved, so its encrypted traffic leaves through the host.
-      if ! ip -n ${netnsName} link show dev ${wgInterface} &>/dev/null; then
+      if ! ${inNetns} ip link show dev ${wgInterface} &>/dev/null; then
         ip link add ${wgInterface} type wireguard
         ip link set ${wgInterface} netns ${netnsName}
       fi
@@ -317,10 +324,10 @@ in
       # Bring the interface up without a configuration. Until the tunnel
       # service configures it, packets routed to it are dropped, so confined
       # services get no connectivity rather than leaking around the tunnel.
-      ip -n ${netnsName} link set ${wgInterface} up
+      ${inNetns} ip link set ${wgInterface} up
 
       # Start the loopback interface
-      ip -n ${netnsName} link set dev lo up
+      ${inNetns} ip link set dev lo up
 
       # Create a bridge
       ip link show dev ${bridge} &>/dev/null || ip link add ${bridge} type bridge
@@ -336,12 +343,12 @@ in
 
       sync_addrs -n ${netnsName} ${veth} ${escapeShellArgs (["${def.namespaceAddress}/24"]
           ++ optionals isIPv6Enabled ["${def.namespaceAddressIPv6}/64"])}
-      ip -n ${netnsName} link set dev ${veth} up
+      ${inNetns} ip link set dev ${veth} up
 
       # Route everything through the tunnel
-      ip -4 -n ${netnsName} route replace default dev ${wgInterface}
+      ${inNetns} ip -4 route replace default dev ${wgInterface}
       ${optionalString isIPv6Enabled ''
-        ip -6 -n ${netnsName} route replace default dev ${wgInterface}
+        ${inNetns} ip -6 route replace default dev ${wgInterface}
       ''}
 
       # Routes for every destination reachable via the bridge, from both
@@ -367,11 +374,11 @@ in
       # the 'allowedIngress' option. As a failsafe, the 'dns-leak' chain drops
       # any DNS traffic that falls through to the main table. This can happen
       # if the WireGuard interface or the '51820' route is removed.
-      ip -4 -n ${netnsName} route replace default dev ${wgInterface} table 51820
+      ${inNetns} ip -4 route replace default dev ${wgInterface} table 51820
       ensure_dns_rule -4 udp
       ensure_dns_rule -4 tcp
       ${optionalString isIPv6Enabled ''
-        ip -6 -n ${netnsName} route replace default dev ${wgInterface} table 51820
+        ${inNetns} ip -6 route replace default dev ${wgInterface} table 51820
         ensure_dns_rule -6 udp
         ensure_dns_rule -6 tcp
       ''}
@@ -393,6 +400,6 @@ in
       # Allow unprivileged ICMP sockets, matching the host setting.
       # Best effort since containers with a restricted gid mapping reject the range.
       ping_group_range="$(cat /proc/sys/net/ipv4/ping_group_range)"
-      ip netns exec ${netnsName} sysctl -w net.ipv4.ping_group_range="$ping_group_range" || true
+      ${inNetns} sysctl -w net.ipv4.ping_group_range="$ping_group_range" || true
     '';
   }

@@ -1,5 +1,8 @@
 {pkgs}: netnsName: def: let
   parseWgConfig = import ./wg-config.nix;
+
+  # Not `ip netns exec` or `ip -n`, see vpn-up.nix
+  inNetns = "nsenter --net=/run/netns/${netnsName}";
 in {
   # Configures the WireGuard interface created by the namespace setup. Runs
   # in its own service so confined services can start while this waits for
@@ -9,6 +12,7 @@ in {
     runtimeInputs = with pkgs; [
       getent
       iproute2
+      util-linux
       wireguard-tools
     ];
     # The shared config parser sets variables this script doesn't use
@@ -56,7 +60,7 @@ in {
       configure() {
         local config
         config="$(resolve_endpoints)" || return 1
-        ip netns exec ${netnsName} \
+        ${inNetns} \
           wg setconf ${netnsName}0 <(printf '%s' "$config")
       }
 
@@ -88,7 +92,7 @@ in {
           [[ $endpoint =~ ^\[?([a-z0-9:.]+)\]?:[0-9]+$ ]] || continue
           output="$(ip route get "''${BASH_REMATCH[1]}" || true)"
           [[ ( $output =~ mtu\ ([0-9]+) || ( $output =~ dev\ ([^ ]+) && $(ip link show dev "''${BASH_REMATCH[1]}") =~ mtu\ ([0-9]+) ) ) && ''${BASH_REMATCH[1]} -lt $mtu ]] && mtu="''${BASH_REMATCH[1]}"
-        done < <(ip netns exec ${netnsName} wg show ${netnsName}0 endpoints)
+        done < <(${inNetns} wg show ${netnsName}0 endpoints)
 
         if [[ $mtu -eq 2147483647 ]]; then
           read -r output < <(ip route show default || true) || true
@@ -98,7 +102,7 @@ in {
         [[ $mtu -gt 0 && $mtu -lt 2147483647 ]] || mtu=1500
         mtu=$(( mtu - 80 ))
       fi
-      ip -n ${netnsName} link set mtu "$mtu" up dev ${netnsName}0
+      ${inNetns} ip link set mtu "$mtu" up dev ${netnsName}0
     '';
   };
 
@@ -109,12 +113,12 @@ in {
   down = pkgs.writeShellApplication {
     name = "${netnsName}-tunnel-down";
     runtimeInputs = with pkgs; [
-      iproute2
+      util-linux
       wireguard-tools
     ];
     text = ''
       # Nothing to remove when the namespace or interface is already gone
-      if ! peers="$(ip netns exec ${netnsName} wg show ${netnsName}0 peers 2>/dev/null)"; then
+      if ! peers="$(${inNetns} wg show ${netnsName}0 peers 2>/dev/null)"; then
         exit 0
       fi
 
@@ -127,7 +131,7 @@ in {
         fi
       done <<< "$peers"
       if [[ ''${#args[@]} -gt 0 ]]; then
-        ip netns exec ${netnsName} wg set ${netnsName}0 "''${args[@]}"
+        ${inNetns} wg set ${netnsName}0 "''${args[@]}"
       fi
     '';
   };
