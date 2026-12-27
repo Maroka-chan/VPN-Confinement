@@ -102,6 +102,9 @@ in {
       # vpntunnel, for running commands in the namespace as a normal user
       programs.vpntunnel.enable = true;
       users.users.alice.isNormalUser = true;
+
+      # Not the default, to check that the namespace gets the host's setting
+      boot.kernel.sysctl."net.ipv4.ping_group_range" = "0 100000";
     };
   };
 
@@ -152,7 +155,10 @@ in {
         host.succeed(as_alice.format("curl -sf --max-time 5 http://10.100.0.1:8080") + " | grep 'hello via vpn'")
         out = host.succeed(as_alice.format("getent hosts test.vpn"))
         assert "10.100.0.1" in out, out
-        # Unprivileged ping, allowed by the namespace's ping_group_range
+        # Unprivileged ping, allowed by the namespace's ping_group_range,
+        # which is copied from the host
+        ping_range = host.succeed("ip netns exec wg cat /proc/sys/net/ipv4/ping_group_range")
+        assert ping_range.split() == ["0", "100000"], ping_range
         host.succeed(as_alice.format("ping -c 1 -W 3 10.100.0.1"))
         # The command runs without vpntunnel's capabilities
         caps = host.succeed(as_alice.format("grep CapEff /proc/self/status"))

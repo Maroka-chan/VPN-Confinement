@@ -113,7 +113,6 @@ in {
   down = pkgs.writeShellApplication {
     name = "${netnsName}-tunnel-down";
     runtimeInputs = with pkgs; [
-      iproute2
       util-linux
       wireguard-tools
     ];
